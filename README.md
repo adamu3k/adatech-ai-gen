@@ -12,6 +12,8 @@ Write one paragraph. The app writes the script, draws the pictures, turns them i
 
 Nothing else needs to be installed. FreeVideo, ComfyUI and Ollama run in the background without windows of their own, and stop when you close the app. Windows may say the installer comes from an unknown publisher, because it isn't signed: choose **More info**, then **Run anyway**.
 
+![Setup on an 8 GB card](docs/setup.png)
+
 | Part | What it does | Download | Disk space |
 | --- | --- | --- | --- |
 | AI Director (Ollama, Qwen) | Script, scenes and prompts | 8 GB | 13 GB |

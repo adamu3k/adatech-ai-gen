@@ -63,7 +63,7 @@ def main():
         subprocess.run([str(iscc), "/Qp", f"/DAppVersion={__version__}", f"/DSourceDir={dist}", f"/DOutputDir={OUT}", f"/DOutputName={name}-setup",
                         str(ROOT / "packaging" / "installer.iss")], check=True)
     files = sorted(p for p in OUT.iterdir() if p.suffix in (".exe", ".zip"))
-    (OUT / "SHA256SUMS.txt").write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in files), encoding="ascii")
+    (OUT / "SHA256SUMS.txt").write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in files), encoding="ascii", newline="\n")
     for p in files:
         print(f"{p.name}  {p.stat().st_size / 2**20:.0f} MB")
 
