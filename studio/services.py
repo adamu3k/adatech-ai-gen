@@ -1,0 +1,626 @@
+"""The engines that work behind the window: FreeVideo, ComfyUI and Ollama.
+
+They are installed into one folder, started without any window of their own when a job needs them, and stopped with the app.
+Versions are fixed, and checked by SHA-256, so a change made elsewhere can't break a film here.
+"""
+import ctypes
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+from . import hardware, llm, models, voice
+from .config import BASE, NO_WINDOW, Cancelled, StudioError, Unreachable, data_dir, save_settings, settings
+from .engines import comfy, freevideo
+from .models import fetch
+
+FV_COMMIT = "c76e224e12ef01ef78be963da2d55932f5675609"          # release 0.7.6
+FV_ZIP = f"https://github.com/FlashML-org/FreeVideo/archive/{FV_COMMIT}.zip"
+COMFY = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.49.0/"
+COMFY_FILES = {"new": ("ComfyUI_windows_portable_nvidia.7z", "e9b0c0ca2cb171082f814489e106e377aaa20034aa3a9acb3ffd32667e95405d"),
+               "old": ("ComfyUI_windows_portable_nvidia_cu126.7z", "5ee30187506bd2414dc83d8cc5d48002aa91b93d04f2bba8a2a40df2339ffc9c")}
+OLLAMA = ("https://github.com/ollama/ollama/releases/download/v0.40.25/ollama-windows-amd64.zip",
+          "200af8fb0c11526e1f35fff6302edd18908e571da77d30a228eeed49a73b0ec1")
+LICENSES = [["MiniMax H3 community licence", "https://huggingface.co/OpenVDN/vdn-minimax-h3/blob/751739ee5b9e3ac802dca5d5111075fdaeb47885/LICENSE"],
+            ["NVIDIA CUDA licence", "https://docs.nvidia.com/cuda/eula/index.html"]]
+
+_lock = threading.RLock()
+_running = {}           # name -> Popen
+_job = None
+
+
+def engines_dir():
+    p = settings()["engines_dir"]
+    d = Path(p) if p else data_dir() / "engines"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise StudioError(f"The engines folder can't be used: {d}. Choose another one in Setup.") from None
+    return d
+
+
+def logs():
+    d = data_dir() / "logs"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+# ---- processes: hidden, and never left behind -------------------------------------------------------------------
+
+def _tie(proc):
+    """Windows ends every engine when this app ends, even after a crash."""
+    global _job
+    if os.name != "nt":
+        return
+    k = ctypes.windll.kernel32
+    k.CreateJobObjectW.restype = ctypes.c_void_p
+    if _job is None:
+        class Basic(ctypes.Structure):
+            _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("flags", ctypes.c_uint32), ("c", ctypes.c_size_t),
+                        ("d", ctypes.c_size_t), ("e", ctypes.c_uint32), ("f", ctypes.c_size_t), ("g", ctypes.c_uint32), ("h", ctypes.c_uint32)]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("m", ctypes.c_size_t * 4)]
+        _job = k.CreateJobObjectW(None, None)
+        info = Extended()
+        info.basic.flags = 0x2000           # kill on close
+        k.SetInformationJobObject(ctypes.c_void_p(_job), 9, ctypes.byref(info), ctypes.sizeof(info))
+    k.AssignProcessToJobObject(ctypes.c_void_p(_job), ctypes.c_void_p(int(proc._handle)))
+
+
+def _spawn(cmd, cwd, env=None, log=None, **kw):
+    out = open(log, "ab") if log else kw.pop("stdout", subprocess.DEVNULL)
+    try:
+        p = subprocess.Popen([str(c) for c in cmd], cwd=str(cwd), env={**os.environ, **(env or {})}, stdout=out,
+                             stderr=subprocess.STDOUT, creationflags=NO_WINDOW, **kw)
+    finally:
+        if log:
+            out.close()
+    _tie(p)
+    return p
+
+
+def _kill(p):
+    if p.poll() is None:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW)
+        else:
+            p.kill()
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _port(first):
+    for port in range(first, first + 40):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    raise StudioError("No free network port was found on this computer.")
+
+
+def tail(path, n=12):
+    try:
+        text = Path(path).read_bytes()[-6000:].decode("utf-8", "replace")
+    except OSError:
+        return ""
+    return "\n".join([ln for ln in text.splitlines() if ln.strip()][-n:])
+
+
+def stop(name):
+    with _lock:
+        p = _running.pop(name, None)
+    if not p:
+        return
+    if p.stdin:                 # FreeVideo's helper closes its own workers when we hang up
+        try:
+            p.stdin.close()
+            p.wait(12)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    _kill(p)
+
+
+def ours(name):
+    p = _running.get(name)
+    return bool(p and p.poll() is None)
+
+
+def stop_all():
+    for name in list(_running):
+        stop(name)
+
+
+# ---- where things are -------------------------------------------------------------------------------------------
+
+def fv_root():
+    """Our own FreeVideo, or one the user already set up themselves."""
+    own = engines_dir() / "FreeVideo"
+    if not _ready(own) and os.name == "nt":
+        theirs = Path(os.environ.get("LOCALAPPDATA", "")) / "FreeVideo"
+        if _ready(theirs):
+            return theirs
+    return own
+
+
+def _ready(root):
+    try:
+        return bool(json.loads((root / "machine.json").read_text(encoding="utf-8")).get("ready"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def fv_source():
+    return engines_dir() / f"FreeVideo-source-{FV_COMMIT[:8]}"
+
+
+def fv_installed():
+    return _ready(fv_root())
+
+
+def comfy_root():
+    p = settings()["comfy_dir"]
+    for c in ([Path(p), Path(p) / "ComfyUI"] if p else []) + [engines_dir() / "ComfyUI" / "ComfyUI_windows_portable" / "ComfyUI"]:
+        if (c / "main.py").is_file():
+            return c
+    return None
+
+
+def _comfy_python(root):
+    for c in (root.parent / "python_embeded" / "python.exe", root / ".venv" / "Scripts" / "python.exe", root / "venv" / "Scripts" / "python.exe"):
+        if c.is_file():
+            return c
+    return None
+
+
+def comfy_installed():
+    root = comfy_root()
+    return bool(root and _comfy_python(root))
+
+
+def klein_ready():
+    return next(p for p in models.pack_status() if p["id"] == "klein")["ready"]
+
+
+def ollama_exe():
+    own = engines_dir() / "Ollama" / "ollama.exe"
+    for c in (own, Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"):
+        if c.is_file():
+            return c
+    found = shutil.which("ollama")
+    return Path(found) if found else None
+
+
+# ---- starting ---------------------------------------------------------------------------------------------------
+
+FV_HOST = r'''"""Runs FreeVideo without its window for Adatech AI Gen. Ends when the app closes its input."""
+import json, os, sys, threading, time
+from pathlib import Path
+source, engine, files, port = sys.argv[1:5]
+sys.path.insert(0, source)
+from freevideo_engine import installed_files
+from freevideo_engine.comfy_launcher_runtime import Controller
+Controller.ensure_shortcut = lambda self: None          # the app is the only icon the user needs
+def say(**v): print("ADATECH " + json.dumps(v), flush=True)
+if installed_files.recorded(engine) is None:
+    installed_files.record(files, source, engine)
+control = Controller(Path(source))
+def hang_up():
+    sys.stdin.read()
+    try: control.close()
+    finally: os._exit(0)
+threading.Thread(target=hang_up, daemon=True).start()
+found = installed_files.recorded(engine)
+machine = json.loads((Path(engine) / "machine.json").read_text(encoding="utf-8"))
+row = dict(root=found["files"], engine=engine, source=found["source"], python=machine.get("python"), url="http://127.0.0.1:" + port)
+try:
+    if not control.restore({"installation": row}):
+        raise RuntimeError("This FreeVideo installation is incomplete. Run Setup again; downloaded files are kept.")
+    control._connect()
+    state = control.state
+    if state.get("status") != "open":
+        raise RuntimeError(str(state.get("error") or "FreeVideo did not open."))
+    say(url=state["url"])
+except BaseException as error:
+    say(error=str(error)); control.close(); sys.exit(1)
+while control.server is None or control.server.poll() is None:
+    time.sleep(1)
+say(error="FreeVideo stopped."); sys.exit(1)
+'''
+
+
+def _wait(name, up, log, ctx, text, limit):
+    began = time.time()
+    while True:
+        if ctx.cancelled():
+            raise Cancelled()
+        if up():
+            return
+        p = _running.get(name)
+        if p is None or p.poll() is not None:
+            _running.pop(name, None)
+            raise Unreachable(f"{text} didn't start. {_reason(log)}")
+        if time.time() - began > limit:
+            stop(name)
+            raise Unreachable(f"{text} took too long to start. {_reason(log)}")
+        ctx.progress(None, f"Starting {text}")
+        time.sleep(1.5)
+
+
+def _reason(log):
+    for ln in reversed(tail(log, 40).splitlines()):
+        if ln.startswith("ADATECH "):
+            return json.loads(ln[8:]).get("error", "")[:700]
+    return tail(log, 3)[:700]
+
+
+def _fresh_log(name):
+    f = logs() / f"{name}.log"
+    if f.exists():
+        try:
+            f.replace(f.with_suffix(".old.log"))
+        except OSError:
+            pass
+    return f
+
+
+class Quiet:
+    """Stands in for a job when there is nobody to report to."""
+    def cancelled(self):
+        return False
+
+    def progress(self, *a):
+        pass
+
+
+def start_freevideo(ctx=Quiet()):
+    with _lock:
+        if freevideo.status().get("running"):
+            return
+        root = fv_root()
+        if not _ready(root):
+            raise StudioError("The video engine isn't installed. Open Setup and install it.")
+        if "freevideo" not in _running:
+            source = _fv_record(root) or fv_source()
+            if not (source / "freevideo_engine").is_dir():
+                raise StudioError("Part of the video engine is missing. Open Setup and install it again; downloads are kept.")
+            python = json.loads((root / "machine.json").read_text(encoding="utf-8"))["python"]
+            host = data_dir() / "fv_host.py"
+            host.write_text(FV_HOST, encoding="utf-8")
+            port = _port(8590)
+            log = _fresh_log("freevideo")
+            _running["freevideo"] = _spawn(
+                [python, "-B", "-X", "utf8", host, source, root, engines_dir() / "FreeVideo-files", port], root,
+                {"FREEVIDEO_HOME": str(root), "FREEVIDEO_NO_BROWSER": "1", "PYTHONUTF8": "1"}, log, stdin=subprocess.PIPE)
+    log = logs() / "freevideo.log"
+
+    def up():
+        for ln in tail(log, 40).splitlines():
+            if ln.startswith("ADATECH ") and "url" in (v := json.loads(ln[8:])):
+                save_settings({"freevideo_url": "/".join(v["url"].split("/")[:3])})
+        return freevideo.status().get("running")
+    _wait("freevideo", up, log, ctx, "the video engine", 900)
+
+
+def _fv_record(root):
+    try:
+        v = json.loads(next((root / "launcher").glob("install*.json")).read_text(encoding="utf-8"))
+        return Path(v["source"])
+    except (OSError, ValueError, KeyError, StopIteration, TypeError):
+        return None
+
+
+def start_comfy(ctx=Quiet()):
+    with _lock:
+        if comfy.status().get("running"):
+            return
+        root = comfy_root()
+        python = root and _comfy_python(root)
+        if not python:
+            raise StudioError("ComfyUI isn't installed. Open Setup and install it, or start your own ComfyUI.")
+        log = logs() / "comfyui.log"
+        if "comfy" not in _running:
+            port, log = _port(8640), _fresh_log("comfyui")
+            save_settings({"comfy_url": f"http://127.0.0.1:{port}"})
+            gpu = hardware.report()["gpu"]
+            _running["comfy"] = _spawn([python, "-s", "main.py", "--port", port, "--disable-auto-launch", *([] if gpu else ["--cpu"])],
+                                       root, {"PYTHONUTF8": "1"}, log, stdin=subprocess.DEVNULL)
+    _wait("comfy", lambda: comfy.status().get("running"), log, ctx, "ComfyUI", 300)
+
+
+def start_ollama(ctx=Quiet()):
+    with _lock:
+        if llm.ollama_models() is not None:
+            return
+        exe = ollama_exe()
+        if not exe:
+            raise StudioError("The AI director isn't installed. Open Setup and install it, or choose Gemini or Claude in Settings.")
+        log = logs() / "ollama.log"
+        if "ollama" not in _running:
+            port, log = _port(11434), _fresh_log("ollama")
+            env = {"OLLAMA_HOST": f"127.0.0.1:{port}", "OLLAMA_FLASH_ATTENTION": "1", "OLLAMA_KV_CACHE_TYPE": "q8_0",
+                   "OLLAMA_MAX_LOADED_MODELS": "1", "OLLAMA_NUM_PARALLEL": "1"}
+            if engines_dir() in exe.parents:
+                env["OLLAMA_MODELS"] = str(engines_dir() / "Ollama-models")
+            save_settings({"ollama_url": f"http://127.0.0.1:{port}"})
+            _running["ollama"] = _spawn([exe, "serve"], exe.parent, env, log, stdin=subprocess.DEVNULL)
+    _wait("ollama", lambda: llm.ollama_models() is not None, log, ctx, "the AI director", 90)
+
+
+def ensure(engine, ctx=Quiet()):
+    start = {"freevideo": start_freevideo, "comfy": start_comfy, "ollama": start_ollama}.get(engine)
+    if start:
+        start(ctx)
+
+
+# ---- installing -------------------------------------------------------------------------------------------------
+
+def _free_gb(d):
+    return shutil.disk_usage(d).free / 2**30
+
+
+def components():
+    """What Setup shows: every part, its size, and whether it suits this computer."""
+    hw, on_windows = hardware.report(), os.name == "nt"
+    tags = llm.ollama_models()
+    model = hw["director_model"]
+    has_model = bool(tags) or (tags is None and ollama_exe() is not None and settings()["director_ready"])
+    fv_why = "" if hw["level"] == "full" else "Needs an NVIDIA RTX 30-series card or newer with 8 GB."
+    if not fv_why and hw["ram_gb"] < 15:
+        fv_why = f"Needs 16 GB of memory; this computer has {hw['ram_gb']:.0f} GB."
+    if not fv_why and int((hw["gpu"]["driver"] or "0").split(".")[0] or 0) < 580:
+        fv_why = f"Update the NVIDIA driver first: version 580 or newer is needed, this one is {hw['gpu']['driver']}."
+    rows = [
+        {"id": "ollama", "name": "AI Director", "what": f"Writes the script, scenes and prompts on this computer (Ollama with {model})",
+         "download_gb": 8.4 if vram_big(hw) else 5.2, "disk_gb": 13 if vram_big(hw) else 9, "ready": has_model, "why": ""},
+        {"id": "kokoro", "name": "Kokoro voices", "what": "Narrator and character voices",
+         "download_gb": 0.1, "disk_gb": 1, "ready": voice.ready(), "why": ""},
+        {"id": "freevideo", "name": "Video engine", "what": "FreeVideo with MiniMax H3 for video with speech and sound, and Qwen-Image for pictures",
+         "download_gb": 64, "disk_gb": 74, "ready": fv_installed(), "why": fv_why, "license": True},
+        {"id": "comfy", "name": "ComfyUI", "what": "Extra picture engine with FLUX.2 Klein; also runs your own workflows",
+         "download_gb": 14.6, "disk_gb": 22, "ready": comfy_installed() and klein_ready(),
+         "why": "" if hw["level"] == "full" else "Its picture model needs an 8 GB RTX card."}]
+    own = {"ollama": "Ollama", "freevideo": "FreeVideo", "comfy": "ComfyUI"}
+    for r in rows:
+        r["own"] = r["id"] in own and (engines_dir() / own[r["id"]]).exists()       # only what this app installed can be removed here
+        if not on_windows and r["id"] != "kokoro" and not r["ready"]:
+            r["why"] = "The automatic setup is for Windows. Install it yourself and the app will find it."
+        r["possible"] = not r["why"]
+    d = engines_dir()
+    return {"components": rows, "folder": str(d), "free_gb": round(_free_gb(d), 1), "hardware": hw, "licenses": LICENSES,
+            "drives": _drives()}
+
+
+def vram_big(hw):
+    return hw["director_model"].endswith("9b")
+
+
+def _drives():
+    if os.name != "nt":
+        return []
+    out = []
+    for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+        root = f"{letter}:\\"
+        if os.path.exists(root) and ctypes.windll.kernel32.GetDriveTypeW(root) == 3:
+            try:
+                out.append({"drive": letter + ":", "free_gb": round(_free_gb(root))})
+            except OSError:
+                pass
+    return out
+
+
+def move_to_drive(letter):
+    """Put the engines on another disk. Only before anything big is installed: they can't simply be moved afterwards."""
+    letter = str(letter)[:1].upper()
+    if letter + ":" not in [d["drive"] for d in _drives()]:
+        raise StudioError("That disk can't be found.")
+    if any((engines_dir() / n).exists() for n in ("FreeVideo", "ComfyUI", "Ollama")):
+        raise StudioError("Engines are already installed. To move them, uninstall them in Setup first.")
+    home = data_dir().drive.upper() == letter + ":"
+    save_settings({"engines_dir": "" if home else f"{letter}:\\Adatech AI Gen Engines"})
+    engines_dir()
+
+
+def auto_parts(license_ok):
+    """Everything this computer can use. When its usual disk is too small, the engines go to the roomiest other disk."""
+    v = components()
+    rows = [c for c in v["components"] if c["possible"] and not c["ready"] and (license_ok or not c.get("license"))]
+    need = sum(c["disk_gb"] for c in rows)
+    roomy = max(v["drives"], key=lambda d: d["free_gb"], default=None)
+    if rows and need > v["free_gb"] and roomy and roomy["free_gb"] > max(need, v["free_gb"]):
+        try:
+            move_to_drive(roomy["drive"])
+        except StudioError:
+            pass
+    return [c["id"] for c in rows]
+
+
+def _unzip(archive, target, ctx, name):
+    """Unpack into a new folder first, so a stopped unpack never looks finished."""
+    tmp = target.with_name(target.name + ".unpacking")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    if archive.suffix == ".7z":
+        tool = BASE / "tools" / "7zr.exe"
+        p = _spawn([tool, "x", "-y", "-bsp1", f"-o{tmp}", archive], tmp, log=_fresh_log("unpack"), stdin=subprocess.DEVNULL)
+        while p.poll() is None:
+            if ctx.cancelled():
+                _kill(p)
+                raise Cancelled()
+            done = re.findall(r"(\d+)%", tail(logs() / "unpack.log", 3))
+            ctx.progress(int(done[-1]) / 100 if done else None, f"Unpacking {name}")
+            time.sleep(1)
+        if p.returncode:
+            raise StudioError(f"{name} couldn't be unpacked. {tail(logs() / 'unpack.log', 3)}")
+    else:
+        with zipfile.ZipFile(archive) as z:
+            rows = z.infolist()
+            for i, m in enumerate(rows):
+                if ctx.cancelled():
+                    raise Cancelled()
+                z.extract(m, tmp)
+                if i % 40 == 0:
+                    ctx.progress(i / len(rows), f"Unpacking {name}")
+    if target.exists():
+        shutil.rmtree(target)
+    for attempt in range(20):                   # antivirus often holds new files for a moment
+        try:
+            tmp.replace(target)
+            return
+        except OSError:
+            if attempt == 19:
+                raise
+            time.sleep(1)
+
+
+def _need(gb, what):
+    free = _free_gb(engines_dir())
+    if free < gb:
+        raise StudioError(f"{what} needs about {gb:.0f} GB of free space; {engines_dir().anchor or 'the disk'} has {free:.0f} GB. "
+                          "Free some space or choose another disk in Setup.")
+
+
+def install_ollama(ctx):
+    d = engines_dir()
+    if llm.ollama_models() is None and not ollama_exe():
+        _need(6, "The AI director")
+        z = fetch(OLLAMA[0], d / "downloads" / "ollama.zip", lambda f, t: ctx.progress(f * 0.4, t), ctx.cancelled, "Ollama", OLLAMA[1])
+        _unzip(z, d / "Ollama", ctx, "Ollama")
+        z.unlink()
+    start_ollama(ctx)
+    if not llm.ollama_models():
+        llm.pull(hardware.report()["director_model"], ctx)
+    save_settings({"director_ready": True})
+
+
+def install_comfy(ctx):
+    d = engines_dir()
+    if not comfy_installed():
+        _need(8, "ComfyUI")
+        gpu = hardware.report()["gpu"]
+        name, sha = COMFY_FILES["new" if gpu and gpu["compute"] >= 7.5 else "old"]
+        z = fetch(COMFY + name, d / "downloads" / name, lambda f, t: ctx.progress(f * 0.15, t), ctx.cancelled, "ComfyUI", sha)
+        _unzip(z, d / "ComfyUI", ctx, "ComfyUI")
+        z.unlink()
+    save_settings({"comfy_dir": str(comfy_root())})
+    if hardware.report()["level"] == "full":
+        _need(14, "The picture model")
+        models.get_pack("klein", lambda f, t: ctx.progress(0.15 + f * 0.85, t), ctx.cancelled)
+
+
+def install_freevideo(ctx):
+    """FreeVideo's own unattended setup, with its progress shown in our window. Running it again carries on."""
+    if os.name != "nt":
+        raise StudioError("Get FreeVideo for this computer from github.com/FlashML-org/FreeVideo")
+    if not settings()["h3_license_ok"]:
+        raise StudioError("Read and accept the model licence in Setup first.")
+    d, src = engines_dir(), fv_source()
+    if not (src / "setup.ps1").is_file():
+        z = fetch(FV_ZIP, d / "downloads" / "freevideo.zip", lambda f, t: ctx.progress(f * 0.02, t), ctx.cancelled, "FreeVideo")
+        _unzip(z, d / "FreeVideo-unpacked", ctx, "FreeVideo")
+        inner = next(p for p in (d / "FreeVideo-unpacked").iterdir() if (p / "setup.ps1").is_file())
+        inner.replace(src)
+        shutil.rmtree(d / "FreeVideo-unpacked", ignore_errors=True)
+        z.unlink()
+    if not fv_installed():
+        _need(70, "The video engine")
+    stop("freevideo")
+    root, log = d / "FreeVideo", _fresh_log("freevideo-setup")
+    cmd = ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", src / "setup.ps1", "--root", root,
+           "--yes", "--accept-model-license", "--no-launch", "--plain", "--image-model", "--image-choice", "qwen"]
+    env = {"FREEVIDEO_HOME": str(root), "FREEVIDEO_UI_EVENTS": "1", "NO_COLOR": "1", "PYTHONUTF8": "1"}
+    curl = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "curl.exe"
+    if curl.is_file():              # its setup stops when the computer has two curl.exe, as with Git for Windows
+        env["FREEVIDEO_CURL"] = str(curl)
+    p = _spawn(cmd, src, env,
+               stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    lines, phase = [], [0, 1]
+
+    def read():
+        with log.open("wb") as f:
+            for raw in p.stdout:
+                f.write(raw)
+                f.flush()
+                text = raw.decode("utf-8", "replace").strip()
+                if text.startswith("{"):
+                    try:
+                        _show(json.loads(text), phase, ctx)
+                        continue
+                    except ValueError:
+                        pass
+                if text.startswith("Image model: ") and text.endswith("%"):
+                    ctx.progress(0.75 + 0.0025 * int(text[13:-1]), "Downloading the picture model: " + text[13:])
+                    continue
+                if text:
+                    lines.append(text)
+                    del lines[:-60]
+    t = threading.Thread(target=read, daemon=True)
+    t.start()
+    while p.poll() is None:
+        if ctx.cancelled():
+            _kill(p)
+            raise Cancelled()
+        time.sleep(0.5)
+    t.join(5)
+    pictures = not any("image model was not downloaded" in ln for ln in lines)
+    save_settings({"fv_images_ok": pictures})
+    if _ready(root) and not p.returncode and not pictures:
+        raise StudioError("The video part is ready, but the picture model wasn't downloaded. Try again to continue. " + _why(lines))
+    if p.returncode or not _ready(root):
+        raise StudioError("The video engine couldn't be installed. " + _why(lines) + f" Try again to continue where it stopped. Full log: {log}")
+
+
+def _show(v, phase, ctx):
+    if v.get("event") != "freevideo_ui":
+        if v.get("label") or v.get("message"):
+            ctx.progress(None, str(v.get("label") or v.get("message"))[:140])
+        return
+    if v["kind"] == "phase":
+        phase[:] = [v.get("done") or 0, v.get("total") or 1]
+        ctx.progress(0.02 + 0.73 * phase[0] / phase[1], v.get("label", ""))
+    elif v["kind"] in ("task", "progress"):
+        done, total, left = v.get("done") or 0, v.get("total") or 0, v.get("remaining_seconds")
+        part = min(1, done / total) if total else 0
+        text = v.get("label", "")
+        if v.get("unit") == "bytes" or total > 2**22:
+            text += f": {done / 2**30:.1f} of {total / 2**30:.1f} GB"
+        elif v.get("detail"):
+            text += ": " + str(v["detail"])
+        if left:
+            text += f", about {max(1, round(left / 60))} min left"
+        ctx.progress(0.02 + 0.73 * (phase[0] + part) / phase[1], text[:180])
+
+
+def _why(lines):
+    blocked = [ln[9:] for ln in lines if ln.startswith("BLOCKED: ")]
+    if blocked:
+        return " ".join(blocked)[:600]
+    marks = ("failed", "error", "insufficient", "requires", "[cuda", "missing", "could not", "unsupported", "need ")
+    hits = [ln.strip("│✕ ") for ln in lines if any(m in ln.lower() for m in marks) and "All files retained" not in ln]
+    return " ".join(dict.fromkeys(hits[-3:] or lines[-3:]))[:600]
+
+
+def uninstall(what):
+    """Removes only what this app installed, inside its own engines folder."""
+    names = {"freevideo": ["FreeVideo", fv_source().name], "comfy": ["ComfyUI"], "ollama": ["Ollama", "Ollama-models"]}.get(what)
+    if not names:
+        raise StudioError("That can't be removed here.")
+    stop(what)
+    for n in names:
+        shutil.rmtree(engines_dir() / n, ignore_errors=True)
+    if any((engines_dir() / n).exists() for n in names):
+        raise StudioError("Some files are still in use. Restart the computer and try again.")
+    if what == "ollama":
+        save_settings({"director_ready": False})
+    if what == "comfy":
+        save_settings({"comfy_dir": ""})

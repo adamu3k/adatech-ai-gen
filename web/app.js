@@ -1,0 +1,461 @@
+"use strict";
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const S = {page: "dash", pid: "", tab: "scenes", state: null, view: null, choices: null, settings: null, engines: null, setup: null, prompts: null, sel: "", draft: {}, html: ""};
+const STAGES = {new: "New", script: "Writing", review_script: "Check the script", images: "Drawing", gemini: "Needs pictures", review_images: "Check the pictures", clips: "Making clips", film: "Editing", done: "Finished", stuck: "Needs you"};
+const main = $("#main"), dlg = $("#dlg");
+
+async function api(name, body = {}) {
+  let r;
+  try { r = await fetch("/api/" + name, {method: "POST", headers: {"X-Studio": "1", "Content-Type": "application/json"}, body: JSON.stringify(body)}); }
+  catch { throw new Error("The app has closed. Open Adatech AI Gen again."); }
+  const v = await r.json();
+  if (!r.ok) throw new Error(v.error || "Something went wrong.");
+  return v;
+}
+async function send(kind, target, file, name) {
+  const q = new URLSearchParams({id: S.pid, kind, target, name: name || file.name || "picture.png"});
+  const r = await fetch("/api/upload?" + q, {method: "POST", headers: {"X-Studio": "1"}, body: file});
+  const v = await r.json();
+  if (!r.ok) throw new Error(v.error);
+}
+let toastT;
+function toast(t, bad) { const e = $("#toast"); e.textContent = t; e.className = "on" + (bad ? " bad" : ""); clearTimeout(toastT); toastT = setTimeout(() => e.className = "", bad ? 8000 : 2800); }
+async function copy(text, say = "Copied") {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const t = document.createElement("textarea"); t.value = text; (dlg.open ? dlg : document.body).append(t); t.select(); document.execCommand("copy"); t.remove(); }
+  toast(say);
+}
+function pick(accept, multiple = false) {
+  return new Promise(ok => { const p = $("#picker"); p.accept = accept; p.multiple = multiple; p.value = ""; p.onchange = () => ok([...p.files]); p.click(); });
+}
+const media = f => `/media/${S.pid}/${f.split("/").map(encodeURIComponent).join("/")}`;
+const pct = v => Math.round(100 * v);
+const span = s => s < 90 ? "about a minute" : s < 5400 ? `about ${Math.round(s / 60)} minutes` : `about ${(s / 3600).toFixed(s < 36000 ? 1 : 0)} hours`;
+const clock = s => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+const opt = (rows, now) => rows.map(([v, t]) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(t)}</option>`).join("");
+const bar = j => `<div class="bar${j.progress ? "" : " wait"}"><i style="width:${pct(j.progress)}%"></i></div>`;
+const live = j => j.status === "queued" || j.status === "running";
+
+// ---- pages ------------------------------------------------------------------------------------------------------
+function projectCards(rows) {
+  return `<div class="pgrid">${rows.map(p => `<button class="pcard" data-open="${p.id}"><div class="th" style="${p.thumb ? `background-image:url('/media/${p.id}/${esc(p.thumb)}')` : ""}"><span class="pill ${p.stage === "done" ? "ok" : /review|gemini|stuck/.test(p.stage) ? "warn" : "acc"}">${STAGES[p.stage]}</span></div>
+   <div class="bd"><b>${esc(p.title)}</b><span class="mut small">${p.shots ? `${p.scenes} ${p.scenes === 1 ? "scene" : "scenes"}, ${p.images}/${p.shots} pictures, ${p.clips} clips` : "No script yet"}</span></div></button>`).join("")}</div>`;
+}
+function setupBanner() {
+  const e = S.engines;
+  if (!e) return "";
+  const busy = S.state.jobs.find(j => live(j) && ["ollama", "freevideo", "comfy", "kokoro"].includes(j.kind));
+  if (busy) return `<div class="notice"><div class="grow"><b>${esc(busy.title)}</b><div class="small mut">${esc(busy.note)}</div>${bar(busy)}</div><button class="sm" data-go="setup">Open Setup</button></div>`;
+  const s = S.settings, need = [];
+  if (s && s.director === "ollama" && !e.ollama.models.length && !e.ollama.installed) need.push("the AI director");
+  if (e.hardware.level === "full" && !e.freevideo.installed && !e.freevideo.running && !e.comfy.running) need.push("the video engine");
+  if (!need.length) return "";
+  return `<div class="notice"><div class="grow"><b>Finish setting up</b><div class="small mut">Not installed yet: ${need.join(" and ")}.</div></div><button class="acc" data-go="setup">Install everything</button></div>`;
+}
+const pages = {
+  dash() {
+    const st = S.state, jobs = st.jobs.filter(j => j.status === "running");
+    return `${setupBanner()}<div class="hero"><h1>What's your movie about?</h1><textarea id="quick" aria-label="Your story" placeholder="Emeka loses his job. His girlfriend Linda leaves him for a rich chief, not knowing the house she lives in is in Emeka's name...">${esc(S.draft.story)}</textarea>
+     <div class="row" style="margin-top:12px"><button class="acc big" data-do="quick">Continue</button></div></div>
+     ${jobs.length ? `<div class="card"><h2>Working now</h2>${jobs.map(jobRow).join("")}</div>` : ""}
+     <div class="head" style="margin-bottom:12px"><h2 style="margin:0">Recent movies</h2>${st.projects.length > 8 ? `<button class="sm ghost" data-go="projects">See all</button>` : ""}</div>
+     ${st.projects.length ? projectCards(st.projects.slice(0, 8)) : `<div class="empty"><b>No movies yet</b>Write a story above to make the first one.</div>`}`;
+  },
+  projects() {
+    const p = S.state.projects;
+    return `<div class="head"><h1>Projects</h1><button class="acc" data-go="new">New movie</button></div>${p.length ? projectCards(p) : `<div class="empty"><b>No movies yet</b><button class="acc" data-go="new">Make the first one</button></div>`}`;
+  },
+  new() {
+    const o = {...S.choices.options, ...S.draft.options};
+    return `<div class="head"><h1>New movie</h1></div><form id="newForm"><div class="card"><label class="f" for="n-story" style="margin-top:0">Your story</label>
+     <textarea id="n-story" class="story" name="story" required placeholder="One paragraph is enough. Say who is in it, what goes wrong and how it ends.">${esc(S.draft.story)}</textarea>
+     <label class="f" for="n-title">Title</label><input id="n-title" name="title" placeholder="Leave empty and the director chooses one" value="${esc(S.draft.title)}"></div>
+     <div class="card"><h2>Look and sound</h2>${optionFields(o)}</div>
+     <div class="row end"><button type="button" data-do="create" data-auto="0">Save without starting</button><button class="acc big" type="button" data-do="create" data-auto="1">Make the movie</button></div></form>`;
+  },
+  queue() {
+    const j = [...S.state.jobs].reverse(), a = j.filter(live).reverse(), d = j.filter(x => !live(x)).slice(0, 40);
+    return `<div class="head"><h1>Queue</h1></div><div class="card">${a.length ? a.map(jobRow).join("") : `<p class="mut">Nothing is waiting.</p>`}</div>${d.length ? `<div class="card"><h2>Finished</h2>${d.map(jobRow).join("")}</div>` : ""}`;
+  },
+  setup: setupPage, settings: settingsPage, project: projectPage
+};
+function jobRow(j) {
+  const film = S.state.projects.find(p => p.id === j.pid), k = {done: "ok", failed: "bad", running: "warn"}[j.status] || "";
+  return `<div class="item"><span class="dot ${k}"></span><div class="grow"><b>${esc(j.title)}</b> <span class="mut small">${esc(film ? film.title : "")}</span>
+   ${j.status === "running" ? bar(j) : ""}<div class="small ${j.error ? "err" : "mut"}">${esc(j.error || j.note || {queued: "Waiting", cancelled: "Stopped", done: "Done"}[j.status] || "")}</div></div>
+   ${live(j) ? `<button class="sm" data-do="cancel" data-id="${j.id}">Stop</button>` : j.status === "done" && j.ended > j.started ? `<span class="mut small">${clock(j.ended - j.started)}</span>` : ""}</div>`;
+}
+
+const QUAL = {"16:9": ["640×384", "960×544", "1344×768"], "9:16": ["384×640", "544×960", "768×1344"], "1:1": ["512×512", "704×704", "1024×1024"]};
+function optionFields(o) {
+  const q = QUAL[o.aspect], sel = (k, name, rows) => `<div><label class="f" for="o-${k}">${name}</label><select id="o-${k}" data-opt="${k}">${opt(rows, String(o[k]))}</select></div>`;
+  const chk = (k, t) => `<label class="c"><input type="checkbox" data-opt="${k}"${o[k] ? " checked" : ""}><span>${t}</span></label>`;
+  const mins = [0.5, 1, 2, 3, 5, 8, 10, 15, 20, 30, 45, 60].map(m => [String(m), m < 1 ? "30 seconds" : m === 1 ? "1 minute" : `${m} minutes`]);
+  if (!mins.some(m => +m[0] === o.minutes)) mins.push([String(o.minutes), `${o.minutes} minutes`]);
+  return `<div class="cols">${sel("style", "Style", Object.entries(S.choices.styles))}
+   ${sel("minutes", "Length", mins)}${sel("aspect", "Shape", [["16:9", "Wide 16:9 (YouTube)"], ["9:16", "Tall 9:16 (TikTok, Reels)"], ["1:1", "Square 1:1"]])}
+   ${sel("quality", "Clip quality", [["draft", `Draft ${q[0]}, fastest`], ["balanced", `Balanced ${q[1]}`], ["quality", `High ${q[2]}, slowest`]])}
+   ${sel("export", "Finished film", [["1080p", "1080p"], ["720p", "720p"]])}
+   <div><label class="f" for="o-language">Spoken language</label><input id="o-language" data-opt="language" value="${esc(o.language)}"></div>
+   <div><label class="f" for="o-accent">Accent</label><input id="o-accent" data-opt="accent" value="${esc(o.accent)}"></div>
+   ${sel("sound", "Character voices", [["model", "Spoken in the video, lips match"], ["kokoro", "Kokoro voices, lips don't match"], ["silent", "No voices"]])}
+   ${sel("narrator_voice", "Narrator", Object.entries(S.choices.voices))}</div>
+   ${o.style === "custom" ? `<label class="f" for="o-style_text">Describe your style</label><textarea id="o-style_text" data-opt="style_text">${esc(o.style_text)}</textarea>` : ""}
+   <div class="cols" style="margin-top:8px"><div>${chk("narration", "A narrator tells the story between lines")}${chk("subtitles", "Subtitles")}${chk("title_card", "Title and end card")}</div>
+   <div>${chk("approve_script", "Let me check the script first")}${chk("approve_images", "Let me check the pictures before clips are made")}${chk("same_voices", "Keep each character's voice the same (slower)")}</div></div>`;
+}
+function readOptions(root) {
+  const o = {};
+  for (const e of $$("[data-opt]", root)) o[e.dataset.opt] = e.type === "checkbox" ? e.checked : e.dataset.opt === "minutes" ? +e.value : e.type === "range" ? +e.value : e.value;
+  return o;
+}
+
+// ---- one project ------------------------------------------------------------------------------------------------
+function projectPage() {
+  const v = S.view;
+  if (!v || v.project.id !== S.pid) return `<p class="mut">Opening…</p>`;
+  const p = v.project, shots = p.scenes.flatMap(s => s.shots), busy = v.jobs.filter(live), n = f => shots.filter(f).length;
+  const made = [p.scenes.length && p.scenes.every(s => s.shots.length) && (p.script_ok || !p.options.approve_script), shots.length && !n(s => !s.image), shots.length && !n(s => s.animate && !s.clip), p.films.length];
+  const now = made.findIndex(x => !x), tabs = [["story", "Story"], ["cast", p.characters.length ? `Cast (${p.characters.length})` : "Cast"], ["scenes", shots.length ? `Shots (${shots.length})` : "Shots"], ["gemini", "Gemini pictures"], ["film", "Film"], ["options", "Options"]];
+  const steps = [["Script", p.scenes.length ? `${p.scenes.filter(s => s.shots.length).length} of ${p.scenes.length} scenes` : "Not written"], ["Pictures", shots.length ? `${n(s => s.image)} of ${shots.length}` : ""], ["Clips", shots.length ? `${n(s => s.clip)} of ${n(s => s.animate)}` : ""], ["Film", p.films.length ? "Ready" : ""]];
+  let act = "";
+  if (p.stage === "review_script") act = `<div class="notice"><div class="grow"><b>Check the script</b><div class="small mut">Change anything you like, then continue. Pictures are drawn next.</div></div><button class="go" data-do="approve" data-what="script">Approve and draw pictures</button></div>`;
+  else if (p.stage === "review_images") act = `<div class="notice"><div class="grow"><b>Check the pictures</b><div class="small mut">Redraw or replace any you don't like. Clips take the longest${v.estimate.seconds ? `: ${span(v.estimate.seconds)} for this film${v.estimate.measured ? "" : " (a rough guess until the first clips are done)"}` : ""}.</div></div><button class="go" data-do="approve" data-what="images">Approve and make clips</button></div>`;
+  else if (p.notice) act = `<div class="notice ${/stuck/.test(p.stage) || /stopped|couldn't/.test(p.notice) ? "bad" : ""}"><div class="grow">${esc(p.notice)}</div>${p.stage === "gemini" && S.tab !== "gemini" ? `<button class="sm acc" data-tab="gemini">Open Gemini pictures</button>` : /Setup/.test(p.notice) ? `<button class="sm" data-go="setup">Open Setup</button>` : ""}</div>`;
+  const run = busy.find(j => j.status === "running") || busy[0];
+  return `<div class="head"><div class="grow"><button class="link" data-go="projects">Projects</button><h1>${esc(p.title || "Untitled movie")}</h1><p>${esc(p.logline)}</p></div>
+    <div class="row">${busy.length ? `<button data-do="stop">Stop</button>` : p.stage !== "done" && !/review/.test(p.stage) ? `<button class="acc" data-do="autopilot">${p.scenes.length ? "Carry on" : "Start"} automatically</button>` : ""}<button class="ghost" data-do="folder">Show files</button><button class="ghost del" data-do="deleteProject">Delete</button></div></div>
+   <div class="card"><div class="steps">${steps.map(([t, d], i) => `<div class="step ${made[i] ? "done" : i === now ? "now" : ""}"><b>${t}</b><span class="mut small">${d || "&nbsp;"}</span></div>`).join("")}</div>
+   ${run ? `<div style="margin-top:12px" class="small"><b>${esc(run.title)}</b> <span class="mut">${esc(run.note)}${busy.length > 1 ? `, ${busy.length - 1} more waiting` : ""}</span>${bar(run)}</div>` : ""}</div>${act}
+   <div class="tabs" role="tablist">${tabs.map(([k, t]) => `<button role="tab" data-tab="${k}" class="${S.tab === k ? "on" : ""}" aria-selected="${S.tab === k}">${t}</button>`).join("")}</div>${tabsHtml[S.tab](p, v)}`;
+}
+const who = (p, id) => (p.characters.find(c => c.id === id) || {name: "?"}).name;
+const working = (v, id) => v.jobs.find(j => live(j) && j.target === id);
+const tabsHtml = {
+  story: p => `<div class="card"><label class="f" for="p-title" style="margin-top:0">Title</label><input id="p-title" value="${esc(p.title)}"><label class="f" for="p-story">Story</label><textarea id="p-story" class="story">${esc(p.story)}</textarea>
+    <div class="row" style="margin-top:12px"><button data-do="saveStory">Save</button><button data-do="rewrite">${p.scenes.length ? "Write the script again" : "Write the script"}</button></div></div>
+    <div class="card"><h2>Use another chatbot as the director</h2><p class="mut">Copy the instructions into ChatGPT, Gemini or Claude, then paste its whole answer here.</p>
+    <div class="row" style="margin:10px 0"><button data-do="handoff">Copy instructions</button></div><textarea id="paste" aria-label="The chatbot's answer" placeholder="Paste the answer here"></textarea><div class="row" style="margin-top:10px"><button data-do="importScript">Use this script</button></div></div>
+    ${p.scenes.length ? `<div class="card"><h2>Screenplay</h2><div class="row"><button data-do="screenplay">Read it</button></div></div>` : ""}`,
+  cast: (p, v) => p.characters.length ? `<div class="row" style="margin-bottom:14px"><button data-do="make" data-what="cast">Draw everyone missing</button></div><div class="cast">${p.characters.map(c => `<div class="shot"><button class="pic" data-do="see" data-file="${esc(c.image)}" ${c.image ? "" : "disabled"}>${c.image ? `<img src="${media(c.image)}" alt="${esc(c.name)}">` : working(v, c.id) ? "Drawing…" : "No picture yet"}</button>
+     <div class="tx"><b>${esc(c.name)}</b><span class="mut">${esc(c.role)}</span><span>${esc([c.look, c.clothes].filter(Boolean).map(t => t.replace(/[.\s]+$/, "")).join(". "))}.</span><span class="mut small">${esc(S.choices.voices[c.voice_id] || "")}${c.voice_file ? ", has a voice sample" : ""}</span>
+     <div class="acts"><button class="sm" data-do="editCast" data-id="${c.id}">Edit</button><button class="sm" data-do="one" data-what="cast" data-id="${c.id}">${c.image ? "Redraw" : "Draw"}</button><button class="sm" data-do="own" data-id="${c.id}">Use my picture</button><button class="sm" data-do="tryVoice" data-id="${c.id}">Hear voice</button></div></div></div>`).join("")}</div>` : none(),
+  scenes: (p, v) => p.scenes.length ? `<div class="row" style="margin-bottom:14px"><button data-do="make" data-what="images">Draw missing pictures</button><button data-do="make" data-what="clips">Make missing clips</button></div>` + p.scenes.map((s, i) => `<div class="card"><div class="row top"><div class="grow"><h2 style="margin-bottom:2px">Scene ${i + 1}: ${esc(s.title)}</h2><p class="mut small">${esc((p.locations.find(l => l.id === s.location) || {}).name)}, ${esc(s.time)}. ${esc(s.summary)}</p></div>
+     <button class="sm" data-do="editScene" data-id="${s.id}">Edit scene</button><button class="sm" data-do="rewriteScene" data-id="${s.id}">Rewrite</button><button class="sm" data-do="addShot" data-id="${s.id}">Add shot</button></div>
+     ${s.shots.length ? `<div class="shots" style="margin-top:12px">${s.shots.map(x => shotCard(p, v, x)).join("")}</div>` : `<p class="mut">${working(v, s.id) ? "Writing this scene…" : "No shots yet."}</p>`}</div>`).join("") : none(),
+  gemini: geminiTab, film: filmTab,
+  options: p => `<div class="card">${optionFields(p.options)}<div class="row" style="margin-top:14px"><button class="acc" data-do="saveOptions">Save options</button></div><p class="mut small">Pictures and clips that are already made stay as they are.</p></div>`
+};
+const none = () => `<div class="empty"><b>No script yet</b><button class="acc" data-do="autopilot">Write it for me</button></div>`;
+function shotCard(p, v, x) {
+  const j = working(v, x.id), bad = (p.failed || {})[x.id];
+  return `<div class="shot"><button class="pic" data-do="see" data-file="${esc(x.clip || x.image)}" ${x.image ? "" : "disabled"}>${x.image ? `<img loading="lazy" src="${media(x.image)}" alt="${esc(x.label)}">` : j ? "" : "No picture yet"}<span class="pill ${j ? "acc" : x.clip_kind === "ai" ? "ok" : ""}">${x.label}${j ? (j.status === "running" ? ` ${pct(j.progress)}%` : " waiting") : x.clip ? (x.clip_kind === "ai" ? " clip" : " moving still") : ""}</span></button>
+   <div class="tx"><span class="mut small">${esc(x.framing)}, ${esc(x.camera)}, ${x.seconds.toFixed(1)} s${x.animate ? "" : ", still"}</span><span>${esc(x.action || x.picture)}</span>
+   ${x.lines.map(l => `<span class="line"><b>${esc(who(p, l.speaker))}</b> ${esc(l.text)}</span>`).join("")}${x.narration ? `<span class="line"><b>Narrator</b> ${esc(x.narration)}</span>` : ""}${bad ? `<span class="err small">${esc(bad)}</span>` : ""}
+   <div class="acts"><button class="sm" data-do="editShot" data-id="${x.id}">Edit</button><button class="sm" data-do="one" data-what="images" data-id="${x.id}">${x.image ? "Redraw" : "Draw"}</button><button class="sm" data-do="own" data-id="${x.id}">Use my picture</button>${x.image ? `<button class="sm" data-do="one" data-what="clips" data-id="${x.id}">${x.clip ? "Remake clip" : "Make clip"}</button>` : ""}</div></div></div>`;
+}
+function geminiTab(p) {
+  if (!p.scenes.length) return none();
+  if (!S.prompts) { api("prompts", {id: S.pid}).then(r => { S.prompts = r.prompts; draw(true); }).catch(e => toast(e.message, 1)); return `<p class="mut">Loading prompts…</p>`; }
+  const left = S.prompts.filter(r => !r.image).length, rows = S.missing ? S.prompts.filter(r => !r.image) : S.prompts;
+  return `<div class="card"><ol style="margin:0 0 12px;padding-left:20px"><li>Copy a prompt and paste it into Gemini. Where faces are shown, add those pictures too so people look the same.</li><li>In Gemini, copy or download the picture.</li><li>Come back and press Ctrl+V. It goes to the outlined row. You can also drop files on a row.</li></ol>
+   <div class="row"><a class="btn" href="https://gemini.google.com/app" target="_blank" rel="noopener">Open Gemini</a><button data-do="copyAll">Copy all prompts</button><button data-do="bulk">Add many pictures</button><label class="c" style="margin:0"><input type="checkbox" data-do="missing"${S.missing ? " checked" : ""}>Only missing</label><span class="mut">${left ? `${left} pictures to go` : "All pictures are here"}</span></div>
+   <p class="mut small">Files named like S01_SH02 find their own shot. Others fill the empty rows in order.</p></div>
+   ${rows.map(r => `<div class="gem ${r.id === S.sel ? "sel" : ""}" data-row="${r.id}"><button class="drop" data-do="own" data-id="${r.id}">${r.image ? `<img src="${media(r.image)}" alt="">` : `<span>Drop, paste or click to choose</span>`}</button>
+    <div class="grow"><div class="row"><b>${esc(r.kind === "cast" ? r.title : r.label)}</b><span class="mut small">${r.kind === "cast" ? "Character" : esc(r.title)}</span></div><div class="prompt" style="margin:8px 0">${esc(r.prompt)}</div>
+    <div class="row"><button class="sm acc" data-do="copyPrompt" data-id="${r.id}">Copy prompt</button><button class="sm" data-do="link" data-id="${r.id}">Paste a link</button>${r.video ? `<button class="sm" data-do="copyVideo" data-id="${r.id}">Copy video prompt</button>` : ""}
+    ${r.attach.map(a => `<button class="att" data-do="copyPic" data-file="${esc(a.image)}" title="Copy this picture for Gemini"><img src="${media(a.image)}" alt="">Copy ${esc(a.name.replace("CAST_", ""))}</button>`).join("")}</div></div></div>`).join("")}`;
+}
+function filmTab(p, v) {
+  const f = p.films[0], shots = p.scenes.flatMap(s => s.shots);
+  if (!shots.length) return none();
+  return `<div class="two"><div>${f ? `<video class="film" controls preload="metadata" src="${media(f.file)}#t=0.8"></video><div class="row" style="margin:12px 0"><b>${esc(p.title)}</b><span class="mut">${clock(f.seconds)}</span><span class="grow"></span><button data-do="showFile" data-file="${esc(f.file)}">Show the file</button></div>` : `<div class="empty"><b>The film isn't made yet</b>It is put together when the clips are ready.</div>`}
+    ${p.films.length > 1 ? `<div class="card"><h2>Earlier versions</h2>${p.films.slice(1, 8).map(x => `<div class="item"><span class="grow">${esc(x.file.split("/").pop())}, ${clock(x.seconds)}</span><button class="sm" data-do="see" data-file="${esc(x.file)}">Watch</button></div>`).join("")}</div>` : ""}</div>
+   <div class="card"><h2>Put it together</h2><button class="acc" data-do="makeFilm">${f ? "Make the film again" : "Make the film now"}</button><p class="mut small">Shots without a clip use a moving picture.</p>
+    ${v.parts > 1 ? `<label class="f" for="part">Only one part</label><div class="row"><select id="part" class="grow" style="width:auto">${Array.from({length: v.parts}, (_, i) => `<option value="${i + 1}">Part ${i + 1}</option>`).join("")}</select><button data-do="makePart">Make part</button></div>` : ""}
+    <label class="f">Music</label><div class="row"><span class="grow mut">${p.options.music ? "Added" : "None"}</span><button class="sm" data-do="music">${p.options.music ? "Replace" : "Add music"}</button>${p.options.music ? `<button class="sm" data-do="noMusic">Remove</button>` : ""}</div>
+    ${p.options.music ? `<label class="f" for="mv">Music volume</label><input id="mv" type="range" min="2" max="60" value="${p.options.music_volume}" data-do="musicVolume">` : ""}</div></div>`;
+}
+
+// ---- setup and settings -----------------------------------------------------------------------------------------
+function setupPage() {
+  const v = S.setup;
+  if (!v) { load.setup(); return `<div class="head"><h1>Setup</h1></div><p class="mut">Checking this computer…</p>`; }
+  const s = v.setup, hw = s.hardware, jobs = S.state.jobs, busy = jobs.filter(j => live(j) && s.components.some(c => c.id === j.kind));
+  S.parts ??= Object.fromEntries(s.components.map(c => [c.id, c.possible && !c.ready]));
+  const want = s.components.filter(c => S.parts[c.id] && !c.ready && c.possible), dl = want.reduce((a, c) => a + c.download_gb, 0), disk = want.reduce((a, c) => a + c.disk_gb, 0), short = disk > s.free_gb;
+  const lic = want.some(c => c.license) && !v.license_ok;
+  return `<div class="head"><div><h1>Setup</h1><p>Everything installs here and runs in the background. You don't need to open any other app.</p></div></div>
+   <div class="card"><div class="row"><span class="dot ${hw.level === "full" ? "ok" : "warn"}"></span><div class="grow"><b>${esc(hw.headline)}</b><div class="mut small">${hw.ram_gb} GB memory. ${hw.notes.map(esc).join(" ")}</div></div></div></div>
+   <div class="card">${s.components.map(c => {
+     const j = jobs.filter(x => x.kind === c.id).pop(), on = j && live(j);
+     return `<div class="item"><input type="checkbox" aria-label="Install ${esc(c.name)}" data-part="${c.id}" ${c.ready ? "checked disabled" : !c.possible || busy.length ? "disabled" : ""} ${S.parts[c.id] ? "checked" : ""}><div class="grow"><b>${esc(c.name)}</b> <span class="mut small">${esc(c.what)}</span>${on ? `${bar(j)}<div class="small mut">${esc(j.note || "Waiting")}</div>` : j && j.status === "failed" && !c.ready ? `<div class="small err pre">${esc(j.error)}</div>` : c.why && !c.ready ? `<div class="small mut">${esc(c.why)}</div>` : ""}</div>
+      ${c.ready ? `<span class="pill ok">Installed</span>${c.own ? `<button class="sm ghost" data-do="uninstall" data-id="${c.id}">Remove</button>` : ""}` : on ? `<button class="sm" data-do="cancel" data-id="${j.id}">Stop</button>` : `<span class="mut small">${c.download_gb} GB</span>`}</div>`; }).join("")}
+    <div class="row" style="margin-top:14px">${s.drives.length > 1 ? `<label class="small" for="drive">Install on</label><select id="drive" style="width:auto" ${busy.length ? "disabled" : ""}>${s.drives.map(d => `<option value="${d.drive}" ${s.folder.toUpperCase().startsWith(d.drive) ? "selected" : ""}>${d.drive} ${d.free_gb} GB free</option>`).join("")}</select>` : ""}<span class="grow mut small">${want.length ? `${dl.toFixed(1)} GB to download, about ${disk} GB of disk space. ` : ""}<span class="${short ? "err" : ""}">${s.free_gb} GB free.</span></span></div>
+    ${lic ? `<label class="c"><input type="checkbox" id="lic" ${S.lic ? "checked" : ""}><span>I have read and accept the ${s.licenses.map(l => `<a href="${esc(l[1])}" target="_blank" rel="noopener">${esc(l[0])}</a>`).join(" and the ")}. The MiniMax licence limits use in some countries, so check that yours is allowed.</span></label>` : ""}
+    <div class="row" style="margin-top:8px"><button class="acc big" data-do="install" ${!want.length || busy.length ? "disabled" : ""}>${busy.length ? "Installing…" : want.length ? "Install" : "Nothing to install"}</button></div>
+    <p class="mut small">You can close the app during a download. It carries on next time.</p></div>${enginesCard()}`;
+}
+function enginesCard() {
+  const e = S.engines;
+  if (!e) return "";
+  const row = (id, name, x) => `<div class="item"><span class="dot ${x.running ? "ok" : ""}"></span><div class="grow"><b>${name}</b> <span class="mut small">${x.running ? "Running" : x.installed ? "Starts when it's needed" : "Not installed"}</span>${e.errors[id] ? `<div class="small err pre">${esc(e.errors[id])}</div>` : ""}</div>${x.installed && !x.running ? `<button class="sm" data-do="engine" data-id="${id}" data-on="1">Start</button>` : x.ours ? `<button class="sm" data-do="engine" data-id="${id}">Stop</button>` : ""}</div>`;
+  return `<div class="card"><h2>Engines</h2>${row("ollama", "AI Director", e.ollama)}${row("freevideo", "Video engine", e.freevideo)}${row("comfy", "ComfyUI", e.comfy)}</div>`;
+}
+function settingsPage() {
+  const s = S.settings, e = S.engines;
+  if (!s) return `<p class="mut">Loading…</p>`;
+  const f = (k, name, ph = "") => `<div><label class="f" for="s-${k}">${name}</label><input id="s-${k}" data-set="${k}" value="${esc(s[k])}" placeholder="${esc(ph)}"></div>`;
+  const key = (k, name) => `<div><label class="f" for="s-${k}">${name}</label><input id="s-${k}" type="password" autocomplete="off" data-key="${k}" placeholder="${s[k + "_set"] ? "Saved. Type a new one to replace it" : "Paste your key"}"></div>`;
+  const sel = (k, name, rows) => `<div><label class="f" for="s-${k}">${name}</label><select id="s-${k}" data-set="${k}">${opt(rows, s[k])}</select></div>`;
+  const chk = (k, t) => `<label class="c"><input type="checkbox" data-set="${k}"${s[k] ? " checked" : ""}><span>${t}</span></label>`;
+  const models = [["", "Choose the best one"], ...(e ? e.ollama.models : []).map(m => [m, m])];
+  return `<div class="head"><h1>Settings</h1><button class="acc" data-do="saveSettings">Save</button></div>
+   <div class="card"><h2>AI Director</h2><div class="cols">${sel("director", "Who writes the script", [["ollama", "This computer (free)"], ["gemini", "Gemini"], ["claude", "Claude"]])}${sel("ollama_model", "Model on this computer", models)}${key("gemini_key", "Gemini key")}${key("claude_key", "Claude key")}</div><p class="mut small">Gemini writes scripts for free within its daily limit. Drawing pictures through the Gemini key costs money; the Gemini website is free.</p></div>
+   <div class="card"><h2>Pictures and video</h2><div class="cols">${sel("image_engine", "Who draws the pictures", [["auto", "Choose for me"], ["freevideo", "Video engine (Qwen-Image)"], ["comfy", "ComfyUI"], ["gemini", "Gemini key (paid)"], ["manual", "I bring them from Gemini"]])}${sel("video_engine", "Who makes the clips", [["auto", "Choose for me"], ["freevideo", "Video engine (MiniMax H3)"], ["comfy", "ComfyUI"], ["motion", "Moving pictures, no AI video"]])}</div>
+    ${chk("still_fallback", "If a clip fails twice, use a moving picture and finish the film")}${chk("free_vram_between_stages", "Free graphics memory between steps (needed for 8 GB)")}</div>
+   <details class="card"><summary><b>Advanced</b></summary><div class="cols" style="margin-top:8px">${f("projects_dir", "Movies folder")}${f("gemini_text_model", "Gemini script model")}${f("gemini_image_model", "Gemini picture model")}${f("claude_model", "Claude model")}${f("comfy_dir", "Your own ComfyUI folder", "C:\\ComfyUI")}${f("comfy_url", "ComfyUI address")}${sel("comfy_image_model", "ComfyUI picture model", [["klein", "FLUX.2 Klein"], ["zimage", "Z-Image Turbo"], ["custom", "My own workflow"]])}${sel("comfy_video_model", "ComfyUI video model", [["h3", "MiniMax H3"], ["custom", "My own workflow"]])}${f("comfy_image_workflow", "Picture workflow file (API format)")}${f("comfy_video_workflow", "Video workflow file (API format)")}</div></details>`;
+}
+
+// ---- small windows ----------------------------------------------------------------------------------------------
+function show(html) { dlg.innerHTML = html; if (!dlg.open) dlg.showModal(); }
+const close = () => dlg.close();
+dlg.addEventListener("close", () => { dlg.innerHTML = ""; draw(true); });
+const field = (k, name, v, area) => `<label class="f" for="e-${k}">${name}</label>${area ? `<textarea id="e-${k}" data-e="${k}">${esc(v)}</textarea>` : `<input id="e-${k}" data-e="${k}" value="${esc(v)}">`}`;
+const choose = (k, name, rows, v) => `<div><label class="f" for="e-${k}">${name}</label><select id="e-${k}" data-e="${k}">${opt(rows, v)}</select></div>`;
+const values = () => Object.fromEntries($$("[data-e]", dlg).map(e => [e.dataset.e, e.type === "checkbox" ? e.checked : e.type === "number" ? +e.value : e.value]));
+const foot = (ok, more = "") => `<div class="row end" style="margin-top:16px">${more}<span class="grow"></span><button data-do="close">Cancel</button><button class="acc" data-do="${ok}">Save</button></div>`;
+const proj = () => S.view.project;
+const shotOf = id => proj().scenes.flatMap(s => s.shots).find(x => x.id === id);
+function lineRow(l = {}) {
+  return `<div class="row lrow" style="margin-bottom:8px"><select style="width:150px" aria-label="Who speaks">${opt(proj().characters.map(c => [c.id, c.name]), l.speaker)}</select><input class="grow" style="width:auto" aria-label="Words" value="${esc(l.text)}"><input style="width:130px" aria-label="Feeling" placeholder="Feeling" value="${esc(l.emotion)}"><button class="sm" type="button" data-do="dropLine">Remove</button></div>`;
+}
+let editing = "";
+const actions = {
+  close,
+  quick() { S.draft.story = $("#quick").value; go("new"); },
+  async create(b) {
+    const form = $("#newForm"); keepDraft();
+    if (!form.reportValidity()) return;
+    const r = await api("create", {title: S.draft.title, story: S.draft.story, options: S.draft.options, autopilot: b.dataset.auto === "1"});
+    S.draft = {options: S.draft.options}; open(r.id, b.dataset.auto === "1" ? "scenes" : "story");
+  },
+  async cancel(b) { await api("cancel", {job: b.dataset.id}); },
+  async stop() { await api("autopilot", {id: S.pid, on: false}); toast("Stopped"); },
+  async autopilot() { await api("autopilot", {id: S.pid}); },
+  async approve(b) { await api("approve", {id: S.pid, what: b.dataset.what}); },
+  async folder() { await api("open", {id: S.pid}); },
+  async showFile(b) { await api("open", {id: S.pid, file: b.dataset.file}); },
+  deleteProject() { show(`<h2>Delete this movie?</h2><p>"${esc(proj().title || "Untitled movie")}" moves to the .trash folder inside your movies folder.</p><div class="row end" style="margin-top:16px"><button data-do="close">Keep it</button><button class="del" data-do="reallyDelete">Delete</button></div>`); },
+  async reallyDelete() { await api("delete", {id: S.pid}); close(); go("projects"); },
+  async saveStory() { await api("options", {id: S.pid, title: $("#p-title").value, story: $("#p-story").value}); toast("Saved"); },
+  rewrite() {
+    const go2 = async () => { await api("options", {id: S.pid, title: $("#p-title").value, story: $("#p-story").value}); await api("make", {id: S.pid, what: "bible"}); };
+    if (!proj().scenes.length) return go2();
+    actions._yes = go2; show(`<h2>Write the whole script again?</h2><p>The cast, scenes and shots are replaced. Their pictures and clips will no longer be used.</p><div class="row end" style="margin-top:16px"><button data-do="close">Keep this one</button><button class="acc" data-do="yes">Write it again</button></div>`);
+  },
+  async yes() { const f = actions._yes; await f(); close(); },
+  async handoff() { copy((await api("handoff", {id: S.pid})).text, "Copied. Paste it into your chatbot"); },
+  async importScript() { const r = await api("import_script", {id: S.pid, text: $("#paste").value}); $("#paste").value = ""; S.tab = "scenes"; toast(`${r.scenes} scenes and ${r.shots} shots added`); },
+  async screenplay() { const t = (await api("screenplay", {id: S.pid})).text; actions._text = t; show(`<div class="row"><h2 class="grow">Screenplay</h2><button data-do="copyText">Copy</button><button data-do="close">Close</button></div><div class="pre">${esc(t)}</div>`); },
+  copyText() { copy(actions._text); },
+  async make(b) { const r = await api("make", {id: S.pid, what: b.dataset.what}); toast(r.queued ? `${r.queued} added to the queue` : "Nothing is missing"); },
+  async one(b) { await api("make", {id: S.pid, what: b.dataset.what, targets: [b.dataset.id]}); toast("Added to the queue"); },
+  see(b) { const f = b.dataset.file; show(`${/\.mp4$/.test(f) ? `<video controls autoplay src="${media(f)}"></video>` : `<img class="full" src="${media(f)}" alt="">`}<div class="row end" style="margin-top:12px"><button data-do="close">Close</button></div>`); },
+  async own(b) { S.sel = b.dataset.id; const f = await pick("image/*"); if (f[0]) await bring(b.dataset.id, f[0]); },
+  editCast(b) {
+    const c = proj().characters.find(x => x.id === b.dataset.id); editing = c.id;
+    show(`<h2>${esc(c.name)}</h2><div class="cols"><div>${field("name", "Name", c.name)}</div><div>${field("role", "Role", c.role)}</div>${choose("gender", "Gender", [["male", "Male"], ["female", "Female"]], c.gender)}${choose("voice_id", "Kokoro voice", Object.entries(S.choices.voices), c.voice_id)}</div>
+     ${field("look", "Face, age, body and hair", c.look, 1)}${field("clothes", "Clothes", c.clothes, 1)}${field("tag", "Short description used in video prompts", c.tag)}${field("voice", "How they sound", c.voice)}
+     <label class="f">Voice sample</label><div class="row"><span class="mut grow">${c.voice_file ? "Added. Used when 'Keep each character's voice the same' is on." : "None"}</span>${c.voice_file ? `<audio controls src="${media(c.voice_file)}" style="height:32px"></audio><button class="sm" data-do="voiceOff">Remove</button>` : ""}<button class="sm" data-do="voiceFile">Choose a recording</button></div><p class="mut small">Only use a voice you have permission to use.</p>${foot("saveCast")}`);
+  },
+  async saveCast() { await api("edit", {id: S.pid, kind: "character", target: editing, values: values()}); close(); },
+  async voiceFile() { const f = await pick("audio/*"); if (f[0]) { await send("voice", editing, f[0]); close(); toast("Voice sample added"); } },
+  async voiceOff() { await api("voice_clear", {id: S.pid, target: editing}); close(); },
+  async tryVoice(b) { const c = proj().characters.find(x => x.id === b.dataset.id); toast("Preparing the voice…"); const r = await api("voice_try", {id: S.pid, voice: c.voice_id}); new Audio(media(r.file) + "?" + Date.now()).play(); },
+  editScene(b) {
+    const s = proj().scenes.find(x => x.id === b.dataset.id); editing = s.id;
+    show(`<h2>Scene</h2>${field("title", "Title", s.title)}${field("summary", "What happens", s.summary, 1)}<div class="cols"><div>${field("mood", "Mood", s.mood)}</div><div>${field("time", "Time of day", s.time)}</div>${choose("location", "Place", proj().locations.map(l => [l.id, l.name]), s.location)}</div>${foot("saveScene")}`);
+  },
+  async saveScene() { await api("edit", {id: S.pid, kind: "scene", target: editing, values: values()}); close(); },
+  rewriteScene(b) { editing = b.dataset.id; show(`<h2>Rewrite this scene</h2><p class="mut">Its shots, pictures and clips are replaced.</p>${field("note", "What should change?", "", 1)}<div class="row end" style="margin-top:16px"><button data-do="close">Cancel</button><button class="acc" data-do="doRewrite">Rewrite</button></div>`); },
+  async doRewrite() { await api("make", {id: S.pid, what: "scenes", targets: [editing], note: values().note || "Write it differently."}); close(); },
+  async addShot(b) { await api("shot_op", {id: S.pid, op: "add", scene: b.dataset.id}); },
+  editShot(b) {
+    const x = shotOf(b.dataset.id), p = proj(); editing = x.id;
+    show(`<h2>${x.label}</h2><div class="cols">${choose("framing", "Framing", S.choices.framings.map(v => [v, v]), x.framing)}${choose("camera", "Camera", S.choices.cameras.map(v => [v, v]), x.camera)}<div><label class="f" for="e-seconds">Seconds</label><input id="e-seconds" type="number" min="2" max="10" step="0.5" data-e="seconds" value="${x.seconds}"></div></div>
+     <label class="f">Who is in it</label><div class="row">${p.characters.map(c => `<label class="c" style="margin:0"><input type="checkbox" data-who="${c.id}" ${x.characters.includes(c.id) ? "checked" : ""}>${esc(c.name)}</label>`).join("")}</div>
+     ${field("picture", "What the picture shows", x.picture, 1)}${field("action", "What happens", x.action, 1)}<label class="f">Dialogue</label><div id="lines">${x.lines.map(lineRow).join("")}</div><button class="sm" data-do="addLine">Add a line</button>
+     ${field("narration", "Narrator says", x.narration)}${field("sound", "Sounds", x.sound)}<label class="c"><input type="checkbox" data-e="animate" ${x.animate ? "checked" : ""}><span>Make an AI clip for this shot</span></label>
+     <details><summary>Write the prompts myself</summary>${field("image_prompt", "Picture prompt (empty = written for you)", x.image_prompt, 1)}${field("video_prompt", "Video prompt (empty = written for you)", x.video_prompt, 1)}</details>
+     ${foot("saveShot", `<button data-do="shotOp" data-op="up">Earlier</button><button data-do="shotOp" data-op="down">Later</button><button data-do="shotOp" data-op="add">Add after</button><button class="del" data-do="shotOp" data-op="delete">Delete shot</button>`)}`);
+  },
+  addLine() { $("#lines").insertAdjacentHTML("beforeend", lineRow()); $("#lines .lrow:last-child input").focus(); },
+  dropLine(b) { b.closest(".lrow").remove(); },
+  async saveShot() {
+    const v = values(), old = shotOf(editing);
+    v.characters = $$("[data-who]:checked", dlg).map(e => e.dataset.who);
+    v.lines = $$(".lrow", dlg).map(r => { const [t, e] = $$("input", r); return {speaker: $("select", r).value, text: t.value, emotion: e.value}; });
+    if (v.seconds === old.seconds) delete v.seconds;
+    await api("edit", {id: S.pid, kind: "shot", target: editing, values: v}); close();
+  },
+  async shotOp(b) { await api("shot_op", {id: S.pid, op: b.dataset.op, target: editing}); close(); },
+  async saveOptions() { await api("options", {id: S.pid, options: readOptions(main)}); toast("Saved"); },
+  copyPrompt(b) { S.sel = b.dataset.id; copy(S.prompts.find(r => r.id === S.sel).prompt, "Copied. Come back and press Ctrl+V with the picture"); draw(true); },
+  copyVideo(b) { copy(S.prompts.find(r => r.id === b.dataset.id).video); },
+  copyAll() { copy(S.prompts.filter(r => !S.missing || !r.image).map(r => `${r.label}\n${r.prompt}`).join("\n\n----------\n\n"), "All prompts copied"); },
+  async copyPic(b) {
+    const img = new Image(); img.src = media(b.dataset.file); await img.decode();
+    const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight; c.getContext("2d").drawImage(img, 0, 0);
+    await navigator.clipboard.write([new ClipboardItem({"image/png": new Promise(ok => c.toBlob(ok, "image/png"))})]); toast("Picture copied. Paste it into Gemini");
+  },
+  link(b) { S.sel = b.dataset.id; show(`<h2>Bring a picture from a link</h2>${field("url", "Picture address", "")}<p class="mut small">It must lead to the picture itself, not to a Gemini chat page.</p><div class="row end" style="margin-top:16px"><button data-do="close">Cancel</button><button class="acc" data-do="getLink">Bring it in</button></div>`); },
+  async getLink() { await api("image_link", {id: S.pid, target: S.sel, url: values().url}); S.prompts = null; close(); toast("Picture added"); },
+  async bulk() { await many(await pick("image/*", true)); },
+  missing(b) { S.missing = b.checked; draw(true); },
+  async makeFilm() { await api("make", {id: S.pid, what: "film"}); toast("Making the film"); },
+  async makePart() { await api("make", {id: S.pid, what: "film", targets: +$("#part").value}); toast("Making that part"); },
+  async music() { const f = await pick("audio/*"); if (f[0]) { await send("music", "", f[0]); toast("Music added"); } },
+  async noMusic() { await api("music_clear", {id: S.pid}); },
+  async musicVolume(b) { await api("options", {id: S.pid, options: {music_volume: +b.value}}); },
+  async install() {
+    const r = S.setup.setup.components.filter(c => S.parts[c.id] && !c.ready && c.possible).map(c => c.id);
+    await api("install", {parts: r, license: !!S.lic}); toast("Installing. You can keep working"); await load.setup();
+  },
+  uninstall(b) { const c = S.setup.setup.components.find(x => x.id === b.dataset.id); actions._yes = async () => { await api("uninstall", {part: c.id}); S.parts = null; await load.setup(); };
+    show(`<h2>Remove ${esc(c.name)}?</h2><p>This deletes the copy this app installed, with its models. Your movies stay.</p><div class="row end" style="margin-top:16px"><button data-do="close">Keep it</button><button class="del" data-do="yes">Remove</button></div>`); },
+  async engine(b) { await api("engine", {name: b.dataset.id, on: b.dataset.on === "1"}); toast(b.dataset.on ? "Starting…" : "Stopped"); setTimeout(load.engines, 1500); },
+  async saveSettings() {
+    const v = {};
+    for (const e of $$("[data-set]")) v[e.dataset.set] = e.type === "checkbox" ? e.checked : e.value;
+    for (const e of $$("[data-key]")) if (e.value.trim()) v[e.dataset.key] = e.value.trim();
+    if (v.projects_dir === S.settings.projects_dir) delete v.projects_dir;
+    S.settings = (await api("settings", {values: v})).settings; await load.engines(); draw(true); toast("Saved");
+  }
+};
+async function bring(id, file) { await send("picture", id, file); S.prompts = null; toast("Picture added"); await poll(); }
+async function many(files) {
+  if (!files.length) return;
+  const rows = (await api("prompts", {id: S.pid})).prompts, used = new Set(), jobs = [], rest = [];
+  for (const f of files) {
+    const n = f.name.toUpperCase().replace(/[\s-]+/g, "_"), hit = rows.find(r => !used.has(r.id) && new RegExp(`(^|[^A-Z0-9])${r.label.toUpperCase()}([^0-9]|$)`).test(n));
+    if (hit) { used.add(hit.id); jobs.push([hit, f]); } else rest.push(f);
+  }
+  const empty = rows.filter(r => !r.image && !used.has(r.id));
+  rest.sort((a, b) => a.lastModified - b.lastModified || a.name.localeCompare(b.name, undefined, {numeric: true})).forEach((f, i) => empty[i] && jobs.push([empty[i], f]));
+  let n = 0;
+  for (const [r, f] of jobs) { await send("picture", r.id, f); toast(`${++n} of ${jobs.length} pictures added`); }
+  if (jobs.length < files.length) toast(`${files.length - jobs.length} pictures had no empty shot left`, 1);
+  S.prompts = null; await poll();
+}
+function keepDraft() { const f = $("#newForm"); if (f) { S.draft.story = f.story.value; S.draft.title = f.title.value; S.draft.options = {...S.draft.options, ...readOptions(f)}; } }
+
+// ---- drawing and polling ----------------------------------------------------------------------------------------
+function draw(force) {
+  if (!S.state || !S.choices || dlg.open) return;
+  const run = S.state.jobs.find(j => j.status === "running"), side = $("#sideJob");
+  side.hidden = !run;
+  if (run) side.innerHTML = `<b>${esc(run.title)}</b>${bar(run)}${esc(run.note)}`;
+  $("#ver").textContent = "Version " + S.state.version;
+  $$("#nav button").forEach(b => { const on = b.dataset.go === (S.page === "project" ? "projects" : S.page); b.classList.toggle("on", on); on ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"); });
+  const a = document.activeElement, typing = main.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && a.type !== "checkbox";
+  const form = S.page === "new" || S.page === "settings" || (S.page === "project" && /story|options/.test(S.tab));
+  const video = $("video.film", main);
+  if (!force && (typing || (form && main.innerHTML && S.shown === S.page + S.tab) || (video && !video.paused))) return;
+  const html = pages[S.page]();
+  if (html === S.html && S.shown === S.page + S.tab) return;
+  const fresh = S.shown !== S.page + S.tab, top = main.scrollTop, focus = a && a.dataset && a.dataset.do ? `[data-do="${a.dataset.do}"]${a.dataset.id ? `[data-id="${a.dataset.id}"]` : ""}` : "";
+  main.innerHTML = S.html = html; S.html = html; S.shown = S.page + S.tab; main.scrollTop = fresh ? 0 : top;
+  if (focus && !fresh) $(focus, main)?.focus({preventScroll: true});
+}
+function go(page) { if (S.page === "new") keepDraft(); S.page = page; S.shown = ""; if (page === "setup") load.setup(); if (page === "settings") load.settings(); location.hash = page; draw(true); poll(); }
+function open(id, tab = "scenes") { S.pid = id; S.view = null; S.prompts = null; S.sel = ""; S.tab = tab; S.page = "project"; S.shown = ""; location.hash = "project/" + id; draw(true); poll(); }
+const load = {
+  async setup() { S.setup = await api("setup"); if (S.page === "setup") draw(true); },
+  async engines() { S.engines = await api("engines", {fresh: true}); draw(); },
+  async settings() { S.settings = (await api("settings")).settings; if (S.page === "settings") draw(true); }
+};
+let timer, polling = false, ticks = 0, wasInstalling = false;
+async function poll() {
+  if (polling) return;
+  polling = true; clearTimeout(timer);
+  try {
+    S.state = await api("state");
+    if (S.page === "project") {
+      const id = S.pid, v = await api("project", {id});
+      if (id === S.pid) {
+        const key = p => JSON.stringify([p.characters, p.scenes, p.options]);
+        if (S.prompts && S.view && key(S.view.project) !== key(v.project)) S.prompts = null;
+        S.view = v;
+      }
+    }
+    if (ticks++ % 6 === 0 && ["dash", "setup", "settings"].includes(S.page)) api("engines").then(e => { S.engines = e; draw(); }).catch(() => 0);
+    const inst = S.state.jobs.some(j => live(j) && ["ollama", "freevideo", "comfy", "kokoro"].includes(j.kind));
+    if (S.page === "setup" && wasInstalling !== inst) { S.parts = null; load.setup(); }
+    wasInstalling = inst;
+    draw();
+  } catch (e) { if (S.page === "project" && /can't be found/.test(e.message)) go("projects"); else toast(e.message, 1); }
+  polling = false; timer = setTimeout(poll, document.hidden ? 6000 : S.state && S.state.jobs.some(live) ? 1500 : 4000);
+}
+
+// ---- events -----------------------------------------------------------------------------------------------------
+async function act(el) {
+  const f = actions[el.dataset.do];
+  if (!f) return;
+  const b = el.tagName === "BUTTON"; if (b) el.disabled = true;
+  try { await f(el); if (S.page === "project" || el.dataset.do === "cancel") { polling = false; await poll(); } }
+  catch (e) { toast(e.message, 1); }
+  finally { if (b) el.disabled = false; }
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-go],[data-open],[data-tab],button[data-do]");
+  const row = e.target.closest("[data-row]");
+  if (row && S.sel !== row.dataset.row) { S.sel = row.dataset.row; $$(".gem").forEach(g => g.classList.toggle("sel", g === row)); S.html = ""; }
+  if (!b) return;
+  if (b.dataset.go) go(b.dataset.go); else if (b.dataset.open) open(b.dataset.open);
+  else if (b.dataset.tab) { S.tab = b.dataset.tab; draw(true); }
+  else act(b);
+});
+document.addEventListener("change", async e => {
+  const t = e.target;
+  if (t.matches("input[data-do]")) act(t);
+  if (t.dataset.part) { S.parts[t.dataset.part] = t.checked; draw(true); }
+  if (t.id === "lic") S.lic = t.checked;
+  if (t.id === "drive") { try { S.setup = await api("setup", {drive: t.value}); } catch (x) { toast(x.message, 1); } t.blur(); S.html = ""; draw(true); }
+  if (S.page === "new" && ["style", "aspect"].includes(t.dataset.opt)) { keepDraft(); const id = t.id; draw(true); $("#" + id).focus(); }
+  if (S.page === "project" && S.tab === "options" && ["style", "aspect"].includes(t.dataset.opt)) { S.view.project.options = {...proj().options, ...readOptions(main)}; draw(true); $("#" + t.id).focus(); }
+});
+dlg.addEventListener("submit", e => e.preventDefault());
+const onRow = e => e.target.closest && e.target.closest("[data-row]");
+document.addEventListener("dragover", e => { if (S.page === "project") { e.preventDefault(); $$(".drop.over").forEach(d => d.classList.remove("over")); const r = onRow(e); if (r) $(".drop", r).classList.add("over"); } });
+document.addEventListener("drop", async e => {
+  if (S.page !== "project") return;
+  e.preventDefault(); $$(".drop.over").forEach(d => d.classList.remove("over"));
+  const files = [...e.dataTransfer.files].filter(f => f.type.startsWith("image/")), r = onRow(e), url = e.dataTransfer.getData("text/uri-list");
+  try {
+    if (r && files.length === 1) await bring(r.dataset.row, files[0]);
+    else if (files.length) await many(files);
+    else if (r && url) { await api("image_link", {id: S.pid, target: r.dataset.row, url}); S.prompts = null; await poll(); toast("Picture added"); }
+  } catch (x) { toast(x.message, 1); }
+});
+document.addEventListener("paste", async e => {
+  if (S.page !== "project" || S.tab !== "gemini" || dlg.open) return;
+  const f = [...e.clipboardData.files].find(x => x.type.startsWith("image/"));
+  if (!f) return;
+  e.preventDefault();
+  const id = S.sel || (S.prompts || []).find(r => !r.image)?.id;
+  if (!id) return toast("Click the row this picture belongs to first", 1);
+  try { await bring(id, f); const n = (await api("prompts", {id: S.pid})).prompts; S.prompts = n; S.sel = n.find(r => !r.image)?.id || ""; draw(true); $(".gem.sel")?.scrollIntoView({block: "center", behavior: "smooth"}); }
+  catch (x) { toast(x.message, 1); }
+});
+(async () => {
+  try {
+    [S.choices, S.settings] = await Promise.all([api("choices"), api("settings").then(r => r.settings)]);
+    const [p, id] = location.hash.slice(1).split("/");
+    if (p === "project" && id) return open(id);
+    if (pages[p] && p !== "project") S.page = p;
+    if (S.page === "setup") load.setup().catch(e => toast(e.message, 1));
+    await poll();
+  } catch (e) { main.innerHTML = `<div class="empty"><b>The app couldn't start</b>${esc(e.message)}</div>`; }
+})();
