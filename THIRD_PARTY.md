@@ -10,6 +10,8 @@ The source code in this repository is MIT. Because the installer includes GPL-3.
 
 The Linux and Mac packages hold only this repository's code. On the first start they fetch [uv](https://github.com/astral-sh/uv) (MIT or Apache-2.0), Python, the Python packages above and [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) (GPL-3.0 builds) from their publishers.
 
+The example films and story pictures in `web/samples` were made with this app (FLUX.2 Klein 4B, FastWan 2.2 5B and Kokoro). The people in them are invented.
+
 Downloaded from their own publishers when you install the engines, under their own terms:
 
 - [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), MIT, the Vulkan and Mac engine. Its models: FLUX.2 Klein 4B, Qwen3-4B, FastWan 2.2 5B, UMT5-XXL and TAEHV, Apache-2.0 or MIT. The FLUX.2 picture decoder comes from Comfy-Org's copy of FLUX.2; see its model page.

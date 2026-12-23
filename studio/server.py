@@ -17,7 +17,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, config, director, film, finder, hardware, llm, media, models, services, store, voice
+from . import __version__, config, director, film, finder, hardware, llm, media, models, services, store, update, voice, workflow
 from .config import WEB, StudioError, http, public_settings, save_settings
 from .engines import comfy, freevideo
 from .jobs import Queue
@@ -28,6 +28,7 @@ mimetypes.add_type("application/manifest+json", ".webmanifest")
 MAX_UPLOAD = 300 * 2**20
 Q = None
 WINDOW = None
+QUIT = threading.Event()         # set when the app should close by itself, for an update
 _status = {"at": 0, "value": None}
 _status_lock = threading.Lock()
 
@@ -51,7 +52,7 @@ def a_state(b):
     for r in rows:
         if r["autopilot"] or any(j["pid"] == r["id"] and j["status"] in ("queued", "running") for j in Q.jobs):
             r["forecast"] = Q.forecast(store.load(r["id"]))
-    return {"version": __version__, "projects": rows, "jobs": Q.view()}
+    return {"version": __version__, "projects": rows, "jobs": Q.view(), "paused": config.settings()["paused"], "update": update.brief()}
 
 
 def a_choices(b):
@@ -171,6 +172,19 @@ def a_cancel(b):
     Q.cancel(b.get("job"))
 
 
+def a_queue(b):
+    """pause, resume, first, retry, clear"""
+    what = b["op"]
+    if what in ("pause", "resume"):
+        Q.pause(what == "pause")
+    elif what == "clear":
+        Q.clear()
+    elif what in ("first", "retry"):
+        getattr(Q, what)(b["job"])
+    else:
+        raise StudioError("Unknown action.")
+
+
 def a_prompts(b):
     p = store.load(b["id"])
     rows = director.picture_prompts(p)
@@ -221,6 +235,24 @@ def a_voice_try(b):
     return {"file": f"audio/{f.name}"}
 
 
+def a_speak(b):
+    return {"speech": voice.speech(str(b.get("text") or ""), b.get("voice"), b.get("speed"))}
+
+
+def a_speeches(b):
+    if b.get("drop"):
+        voice.forget(b["drop"])
+    return {"speeches": voice.speeches(), "ready": voice.ready()}
+
+
+def a_samples(b):
+    return {"samples": store.samples()}
+
+
+def a_sample_open(b):
+    return {"id": store.open_sample(b["sample"])}
+
+
 def a_voice_clear(b):
     with store.edit(b["id"]) as p:
         store.find(p["characters"], b["target"], "character")["voice_file"] = ""
@@ -238,10 +270,51 @@ def a_settings(b):
     return {"settings": public_settings()}
 
 
+# ---- the workflow page and the update button --------------------------------------------------------------------
+
+def a_workflow(b):
+    p = store.load(b["id"]) if b.get("id") else None
+    s = config.settings()
+    return {"steps": workflow.steps(p), "links": workflow.LINKS, "checked": workflow.check() if b.get("check") else None, "comfy_url": comfy.base() if comfy.status().get("running") else "",
+            "own": {k: s[f"comfy_{k}_model"] == "custom" and bool(s[f"comfy_{k}_workflow"]) for k in ("image", "video")}}
+
+
+def a_connect(b):
+    """Everything that can be put right by itself, then what is missing gets installed."""
+    fixed, parts, asks = workflow.connect()
+    if parts:
+        a_install({"parts": parts})
+    return {"fixed": fixed, "installing": parts, "asks": asks}
+
+
+def a_workflow_file(b):
+    return {"workflow": comfy.sample(str(b["which"])), "name": f"adatech-{b['which']}-api.json"}
+
+
+def a_workflow_drop(b):
+    workflow.drop(b["kind"])
+
+
+def a_update(b):
+    return {"update": update.check() if b.get("check") else update.view()}
+
+
+def a_update_install(b):
+    update.install(close)
+
+
+def close():
+    """End the app from the inside; app.py then finishes the update."""
+    QUIT.set()
+    if WINDOW:
+        WINDOW.destroy()
+
+
 # ---- phones and other computers ---------------------------------------------------------------------------------
 
 ANYWHERE = False            # --allow-internet: also let in addresses from outside the home or office network
 _remote = None
+_seen = {"at": 0, "who": ""}      # the last phone or computer that got in
 _tries = {}                 # address -> times of wrong keys
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -296,17 +369,42 @@ def share(on, fresh=False):
     save_settings({"share": bool(on)})
 
 
+def _exe():
+    return sys.executable
+
+
+def open_firewall():
+    """Windows blocks phones until this app is allowed in. Windows asks the user first; only the user's own network gets in."""
+    if os.name != "nt":
+        raise StudioError("This is only needed on Windows.")
+    import ctypes
+    exe, first = _exe(), config.settings()["share_port"]
+    if '"' in exe or "%" in exe:
+        raise StudioError("Windows Firewall can't be changed for this folder name.")
+    rule = (f'netsh advfirewall firewall delete rule name=all dir=in program="{exe}" & '
+            f'netsh advfirewall firewall add rule name="{config.APP}" dir=in action=allow protocol=TCP localport={first}-{first + 19} program="{exe}" profile=any remoteip=localsubnet,100.64.0.0/10')
+    done = ctypes.windll.shell32.ShellExecuteW(None, "runas", os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe"), f'/s /c "{rule}"', None, 0)
+    if done <= 32:
+        raise StudioError("Windows didn't change anything, because it wasn't allowed. Press the button again and choose Yes.")
+
+
+def a_firewall(b):
+    open_firewall()
+
+
 def share_info():
     s, on = config.settings(), _remote is not None
     urls = [f"http://{a}:{_remote.server_address[1]}/" for a in addresses()] if on else []
-    qr = ""
+    qr, qr_apk, apk = "", "", update.view()["apk"] or f"{update.PAGE}/latest"
     if urls:
         try:
             import segno
+            qr_apk = segno.make(apk, error="m").svg_data_uri(scale=5, border=2, dark="#0c0e15", light="#fff")
             qr = segno.make(f"{urls[0]}#key={s['share_key']}", error="m").svg_data_uri(scale=5, border=2, dark="#0c0e15", light="#fff")
         except ImportError:
             pass
-    return {"on": on, "urls": urls, "key": s["share_key"] if on else "", "qr": qr}
+    return {"on": on, "urls": urls, "key": s["share_key"] if on else "", "qr": qr, "windows": os.name == "nt",
+            "seen": dict(_seen), "apk": apk, "qr_apk": qr_apk}
 
 
 def a_share(b):
@@ -465,6 +563,10 @@ def a_open(b):
 
 def upload(q, data):
     pid, kind, target, name = q.get("id", ""), q.get("kind", ""), q.get("target", ""), q.get("name", "")
+    if kind == "document":
+        return {"document": finder.document(name, data)}
+    if kind == "workflow":
+        return {"found": workflow.add(target, data)}
     if kind == "picture":
         rel = Q.set_picture(pid, target, data)
         Q.advance(pid)
@@ -564,6 +666,9 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/media/([a-z0-9-]+)/(.+)", path)
             if m:
                 return self._file(store.media(m[1], m[2]))
+            m = re.fullmatch(r"/speech/([0-9a-f]{10}\.wav)", path)
+            if m and (config.data_dir() / "speech" / m[1]).is_file():
+                return self._file(config.data_dir() / "speech" / m[1])
             f = (WEB / (path.lstrip("/") or "index.html")).resolve()
             if WEB.resolve() not in f.parents or not f.is_file():
                 return self._json({"error": "Not found."}, 404)
@@ -609,7 +714,7 @@ class Remote(Handler):
     """The same app for a phone or another computer. Nothing but the sign-in page is given away without the key."""
     timeout = 60
     OPEN = ("/login.html", "/app.css", "/icon.png", "/icon-512.png", "/app.webmanifest")
-    HERE_ONLY = ("open", "focus", "share")                          # these belong to the computer itself
+    HERE_ONLY = ("open", "focus", "share", "firewall")                          # these belong to the computer itself
     KEEP = ("projects_dir", "engines_dir", "comfy_dir", "share", "share_key", "share_port")
 
     def _near(self):
@@ -619,7 +724,11 @@ class Remote(Handler):
     def _local(self):
         want = pass_of(config.settings()["share_key"])
         got = re.search(r"(?:^|;\s*)adatech=([0-9a-f]{64})(?:;|$)", self.headers.get("Cookie") or "")
-        return self._near() and bool(got) and hmac.compare_digest(got[1], want)
+        ok = self._near() and bool(got) and hmac.compare_digest(got[1], want)
+        if ok:
+            agent = self.headers.get("User-Agent") or ""
+            _seen.update(at=time.time(), who=next((n for k, n in (("Android", "An Android phone"), ("iPhone", "An iPhone"), ("iPad", "An iPad"), ("Windows", "A Windows computer"), ("Mac", "A Mac")) if k in agent), "A device"))
+        return ok
 
     def _action(self, name):
         if name in self.HERE_ONLY:

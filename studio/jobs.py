@@ -11,7 +11,7 @@ import traceback
 import uuid
 
 from . import director, film, finder, hardware, llm, media, models, services, store, voice
-from .config import Cancelled, StudioError, Unreachable, data_dir, settings, write_json
+from .config import Cancelled, StudioError, Unreachable, data_dir, save_settings, settings, write_json
 from .engines import comfy, freevideo, gemini, vulkan
 
 ACTIVE = ("queued", "running")
@@ -166,6 +166,52 @@ class Queue:
                         j["stop"], j["note"] = True, "Stopping"
             self.save()
 
+    def pause(self, on):
+        """Finish what is running, then wait. Downloads go on."""
+        save_settings({"paused": bool(on)})
+        with self.lock:
+            self.wake.notify_all()
+
+    def first(self, jid):
+        with self.lock:
+            j = next((j for j in self.jobs if j["id"] == jid and j["status"] == "queued"), None)
+            if not j:
+                raise StudioError("That one isn't waiting any more.")
+            for x in self.jobs:
+                x.pop("first", None)
+            same = [x for x in self.jobs if x["status"] == "queued" and x["lane"] == j["lane"]]
+            j["first"], j["added"] = True, min(x["added"] for x in same) - 0.001
+            self.jobs.remove(j)
+            self.jobs.insert(min((self.jobs.index(x) for x in same if x is not j), default=len(self.jobs)), j)
+            self.save()
+
+    def retry(self, jid):
+        """Do a failed or stopped job again, and let its film carry on afterwards."""
+        with self.lock:
+            j = next((j for j in self.jobs if j["id"] == jid and j["status"] in ("failed", "cancelled")), None)
+            if not j:
+                raise StudioError("That one is no longer in the list.")
+            if any(x["status"] in ACTIVE and (x["kind"], x["pid"], x["target"]) == (j["kind"], j["pid"], j["target"]) for x in self.jobs):
+                raise StudioError("This is already in the queue.")
+        if j["pid"]:
+            with store.edit(j["pid"]) as p:
+                p.setdefault("failed", {}).pop(j["target"], None)
+                p["notice"], p["autopilot"] = "", True
+            self.last_error.pop(j["pid"], None)
+        with self.lock:
+            self.jobs.remove(j)
+            j.update(status="queued", error="", note="", progress=0, tries=0, started=0, ended=0, added=time.time())
+            j.pop("ext", None)
+            self.jobs.append(j)
+            self.save()
+            self.wake.notify_all()
+
+    def clear(self):
+        """Forget finished work in the list. Films stay."""
+        with self.lock:
+            self.jobs[:] = [j for j in self.jobs if j["status"] in ACTIVE]
+            self.save()
+
     def active(self, pid):
         with self.lock:
             return [j for j in self.jobs if j["pid"] == pid and j["status"] in ACTIVE]
@@ -290,7 +336,12 @@ class Queue:
         return {"bible": "director", "scene": "director", "ideas": "director", "story": "director", "cast": "image", "image": "image", "test": "image", "video": "video"}.get(j["kind"], j["kind"])
 
     def _next(self, lane):
+        if lane != "setup" and settings()["paused"]:
+            return None
         rows = [j for j in self.jobs if j["status"] == "queued" and j["lane"] == lane]
+        first = next((j for j in rows if j.get("first")), None)
+        if first:
+            return first
         if lane == "gpu" and rows:
             return next((j for j in rows if self._family(j) == self.family), rows[0])
         return rows[0] if rows else None
@@ -305,6 +356,7 @@ class Queue:
                     self.wake.wait(5)
                     j = None if self.closing else self._next(lane)
                 j.update(status="running", started=time.time(), error="", progress=0, left=None, seen=0)
+                j.pop("first", None)
                 self.save()
             self._do(j, lane)
 

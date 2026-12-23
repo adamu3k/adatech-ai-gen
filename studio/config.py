@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+APP = "Adatech AI Gen"
 FROZEN = bool(getattr(sys, "frozen", False))
 BASE = Path(sys._MEIPASS) if FROZEN else Path(__file__).resolve().parent.parent
 WEB = BASE / "web"
@@ -53,6 +54,8 @@ DEFAULTS = {
     "share": False,                         # phones and other computers may use this app, with the key below
     "share_key": "",
     "share_port": 8791,
+    "check_updates": True,                  # ask GitHub once a day whether there is a new version
+    "paused": False,                        # the queue waits until the user lets it go on
     "cool_down": True,
     "max_temp": 82,
     "engines_dir": "",                      # empty = inside the app's own data folder

@@ -10,7 +10,7 @@ from unittest import mock
 DATA = tempfile.mkdtemp(prefix="aims-test-")
 os.environ["ADATECH_DATA"] = DATA
 
-from studio import config, director, finder, hardware, models, llm, media, server, services, store, voice      # noqa: E402
+from studio import config, director, finder, hardware, models, llm, media, server, services, store, update, voice, workflow      # noqa: E402
 from studio.engines import comfy, freevideo, vulkan                                  # noqa: E402
 from tests import fake                                                               # noqa: E402
 
@@ -40,7 +40,7 @@ class App(unittest.TestCase):
     def setUp(self):
         fake.SEEN["jobs"].clear()
         fake.FAIL.update(video=0, image=0, bad_json=0)
-        config.save_settings({"image_engine": "freevideo", "video_engine": "freevideo"})
+        config.save_settings({"image_engine": "freevideo", "video_engine": "freevideo", "cool_down": False})      # this computer's real card may be hot
 
     def api(self, name, **b):
         return config.http(self.base + "api/" + name, b, {"X-Studio": "1"}, timeout=60)
@@ -353,6 +353,181 @@ class App(unittest.TestCase):
             hardware.report, services.vulkan_installed, (vulkan.image, vulkan.video) = report, ready, real
             config.save_settings({"freevideo_url": self.url})
 
+    def test_workflow_page(self):
+        config.save_settings({"director": "ollama"})
+        pid = self.api("create", story=STORY)["id"]
+        v = self.api("workflow", id=pid)
+        rows = {r["id"]: r for r in v["steps"]}
+        self.assertEqual({x for link in v["links"] for x in link}, set(rows), "every step is connected to something")
+        self.assertTrue(rows["pictures"]["ok"] and rows["clips"]["ok"], rows)
+        self.assertEqual((rows["clips"]["by"], rows["pictures"]["done"]), ("FreeVideo", 0))
+        self.assertFalse(any(self.api("workflow", check=True)["checked"].values()))
+        config.save_settings({"video_engine": "fasth3"})
+        self.assertIn("isn't ready", next(r for r in self.api("workflow")["steps"] if r["id"] == "clips")["why"])
+        with mock.patch.object(services, "auto_parts", lambda ok: []):
+            self.assertIn("Clips", self.api("connect")["fixed"][0])
+        self.assertEqual(config.settings()["video_engine"], "auto")
+
+    def test_own_comfy_workflows_are_wired(self):
+        n = comfy.node
+        g = {"1": n("CheckpointLoaderSimple", ckpt_name="x.safetensors"), "2": n("CLIPTextEncode", clip=["1", 1], text="ugly"), "3": n("CLIPTextEncode", clip=["1", 1], text="a cat"),
+             "4": n("EmptyLatentImage", width=512, height=512, batch_size=1), "5": n("KSampler", model=["1", 0], negative=["2", 0], positive=["3", 0], latent_image=["4", 0], seed=5, steps=20),
+             "6": n("VAEDecode", samples=["5", 0], vae=["1", 2]), "7": n("SaveImage", images=["6", 0], filename_prefix="x")}
+        w, found = workflow.wire(g, False)
+        self.assertEqual((w["3"]["inputs"]["text"], w["2"]["inputs"]["text"], w["5"]["inputs"]["seed"], w["4"]["inputs"]["width"]), ("%PROMPT%", "ugly", "%SEED%", "%WIDTH%"))
+        self.assertEqual(g["3"]["inputs"]["text"], "a cat", "the original isn't touched")
+        with self.assertRaisesRegex(config.StudioError, "Load Image"):
+            workflow.wire(g, True)
+        with self.assertRaisesRegex(config.StudioError, r"Export \(API\)"):
+            workflow.wire({"nodes": [], "links": []}, False)
+        for kind in ("ltx", "h3", "fasth3"):        # the app's own, with its marks taken out, must come back wired
+            own = json.loads(json.dumps(comfy.sample(kind)).replace("%PROMPT%", "words").replace("%IMAGE%", "a.png"))
+            w, _ = workflow.wire(own, True)
+            self.assertIn("%PROMPT%", json.dumps(w["cond"] if kind != "ltx" else w["pos"]))
+            self.assertEqual(w["img"]["inputs"]["image"], "%IMAGE%")
+        try:
+            r = config.http(self.base + "api/upload?kind=workflow&target=image&name=a.json", json.dumps(g).encode(), {"X-Studio": "1"})
+            self.assertEqual(r["found"], ["prompt", "size", "a new seed each time"])
+            v = comfy.custom(config.settings()["comfy_image_workflow"], {"PROMPT": "hello", "WIDTH": 8, "HEIGHT": 16, "SEED": 3})
+            self.assertEqual((v["3"]["inputs"]["text"], v["4"]["inputs"]["width"], v["5"]["inputs"]["seed"]), ("hello", 8, 3))
+            self.assertTrue(self.api("workflow")["own"]["image"])
+        finally:
+            self.api("workflow_drop", kind="image")
+        self.assertFalse(self.api("workflow")["own"]["image"])
+
+    def test_queue_buttons(self):
+        q = server.Q
+        self.api("queue", op="pause")
+        try:
+            a, b = (q.add("video", "", x, x) for x in ("one", "two"))
+            time.sleep(0.3)
+            self.assertEqual((a["status"], self.api("state")["paused"]), ("queued", True))
+            self.api("queue", op="first", job=b["id"])
+            with q.lock:
+                self.assertIs(q._next("setup"), None)
+                config.save_settings({"paused": False})
+                self.assertIs(q._next("gpu"), b)
+                config.save_settings({"paused": True})
+            q.cancel(a["id"])
+            q.cancel(b["id"])
+            self.api("queue", op="retry", job=a["id"])
+            self.assertEqual(a["status"], "queued")
+            q.cancel(a["id"])
+            self.api("queue", op="clear")
+            self.assertFalse([j for j in q.jobs if j["status"] not in ("queued", "running")])
+        finally:
+            self.api("queue", op="resume")
+
+    def test_documents_and_speech(self):
+        import io
+        import zipfile
+        f = io.BytesIO()
+        with zipfile.ZipFile(f, "w") as z:
+            z.writestr("word/document.xml", "<w:document><w:p><w:t>Mama &amp; the</w:t><w:t> goat</w:t></w:p><w:p><w:t>The end.</w:t></w:p></w:document>")
+        up = lambda name, data: config.http(self.base + "api/upload?kind=document&name=" + name, data, {"X-Studio": "1"})["document"]
+        self.assertEqual(up("My_story.docx", f.getvalue()), {"title": "My story", "text": "Mama & the goat\nThe end.", "cut": False})
+        self.assertEqual(up("a.txt", "Ọba waves".encode("utf-16"))["text"], "Ọba waves")
+        with self.assertRaises(config.StudioError):
+            up("a.docx", b"not a zip")
+        r = self.api("speak", text="Good morning, my people.", voice="bf_emma", speed=1.1)["speech"]
+        self.assertTrue(config.http(f"{self.base}speech/{r['file']}", raw=True).startswith(b"RIFF"))
+        self.assertEqual(self.api("speeches")["speeches"][0]["id"], r["id"])
+        self.assertEqual(self.api("speeches", drop=r["id"])["speeches"], [])
+        with self.assertRaises(config.StudioError):
+            self.api("speak", text="x" * 5000)
+
+    def test_examples_open_as_projects(self):
+        rows = self.api("samples")["samples"]
+        self.assertTrue(rows)
+        for x in rows:
+            self.assertTrue(config.http(self.base + x["film"], raw=True)[4:8] == b"ftyp")
+            pid = self.api("sample_open", sample=x["id"])["id"]
+            p = self.api("project", id=pid)["project"]
+            self.assertEqual(p["stage"], "done")
+            for _, s in store.shots(p):
+                store.media(pid, s["image"]), store.media(pid, s["clip"])
+            store.media(pid, p["films"][0]["file"])
+        with self.assertRaises(config.StudioError):
+            self.api("sample_open", sample="../x")
+
+    def test_update_button(self):
+        import hashlib
+        import io
+        import tarfile
+        from pathlib import Path
+        good = "sha256:" + "a" * 64
+        def release(v, digest=good, host=update.PAGE):
+            return {"tag_name": "v" + v, "body": "News", "assets": [{"browser_download_url": f"{host}/download/v{v}/Adatech-AI-Gen-{v}-{n}", "digest": digest, "size": 9} for n in update.FILE.values()]}
+        self.assertEqual(len(update.read(release("9.0.0"))["files"]), 5)
+        self.assertFalse(update.read(release("9.0.0", ""))["files"], "no checksum, no update")
+        self.assertFalse(update.read(release("9.0.0", host="https://example.com"))["files"], "only this app's own releases")
+        self.assertTrue(update.numbers("1.10.0") > update.numbers("1.9.3"))
+        root = Path(DATA) / "upd"
+        here, tar = root / "Adatech-AI-Gen", io.BytesIO()
+        (here / "studio").mkdir(parents=True)
+        (here / "old.txt").write_text("old")
+        with tarfile.open(fileobj=tar, mode="w:gz") as t:
+            for n, b in (("app.py", b"new"), ("start.sh", b"#!/bin/sh"), ("studio/__init__.py", b'__version__ = "9.0.0"')):
+                i = tarfile.TarInfo("Adatech-AI-Gen/" + n)
+                i.size, i.mode = len(b), 0o755
+                t.addfile(i, io.BytesIO(b))
+        sums, closed = "sha256:" + hashlib.sha256(tar.getvalue()).hexdigest(), []
+        def give(url, target, progress, cancelled, name, sha256):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(tar.getvalue())
+            self.assertEqual("sha256:" + sha256, sums)
+            return target
+        with mock.patch.object(update, "BASE", here), mock.patch.object(update, "kind", lambda: "linux"), mock.patch.object(update, "fetch", give), \
+                mock.patch.object(update, "http", lambda *a, **k: release("9.0.0", sums)), mock.patch.object(server, "close", lambda: closed.append(1)):
+            self.assertTrue(self.api("update", check=True)["update"]["can"])
+            self.assertTrue(self.api("state")["update"]["newer"])
+            self.api("update_install")
+            for _ in range(100):
+                if closed or update.STATE["error"]:
+                    break
+                time.sleep(0.1)
+            self.assertEqual((closed, update.STATE["error"]), ([1], ""))
+            self.assertEqual(((here / "app.py").read_text(), (here / "old.txt").exists()), ("new", False))
+            self.assertEqual(update._after, ("start", here / "start.sh"))
+            update._after = None
+            update.STATE.update(phase="", progress=0, note="")
+            with mock.patch.object(update, "http", lambda *a, **k: release("1.0.0")):
+                self.assertFalse(self.api("update", check=True)["update"]["newer"])
+            with self.assertRaises(config.StudioError):
+                self.api("update_install")
+        if os.name == "nt":
+            ran = []
+            shutil.rmtree(config.data_dir() / "logs", ignore_errors=True)
+            with mock.patch.object(update, "_after", ("setup", root / "setup.exe")), mock.patch.object(update.subprocess, "Popen", lambda cmd, **k: ran.append(cmd)):
+                update.finish()
+            log = next(x for x in ran[0] if x.startswith("/LOG="))[5:]
+            self.assertTrue(Path(log).parent.is_dir(), "the installer can't make the folder for its log")
+            self.assertIn(f"/WAITPID={os.getpid()}", ran[0])
+        evil = root / "evil.zip"
+        import zipfile
+        with zipfile.ZipFile(evil, "w") as z:
+            z.writestr("../../out.txt", "x")
+        with self.assertRaises(config.StudioError):
+            update.unpack(evil, root / "e", "9.0.0")
+        (Path(DATA) / "update.json").unlink()
+
+    def test_firewall_asks_windows(self):
+        if os.name != "nt":
+            with self.assertRaises(config.StudioError):
+                server.open_firewall()
+            return
+        import ctypes
+        seen = []
+        shell = mock.Mock()
+        shell.ShellExecuteW = lambda *a: seen.append(a) or 42
+        with mock.patch.object(ctypes, "windll", mock.Mock(shell32=shell)):
+            self.api("firewall")
+            self.assertEqual(seen[0][1], "runas")
+            self.assertIn("remoteip=localsubnet", seen[0][3])
+            shell.ShellExecuteW = lambda *a: 5
+            with self.assertRaisesRegex(config.StudioError, "wasn't allowed"):
+                self.api("firewall")
+
     def test_vulkan_engine_talks_to_the_right_card(self):
         listing = "Vulkan0\tIntel(R) HD Graphics 630\nVulkan1\tNVIDIA GeForce GTX 1050 Ti\nCPU\tIntel(R) Core(TM)\n"
         self.assertEqual(vulkan.device(listing, "NVIDIA GeForce GTX 1050 Ti"), "Vulkan1")
@@ -424,6 +599,7 @@ class App(unittest.TestCase):
         self.assertFalse({s["id"], "s-twin"} & {x["id"] for x in self.api("stories")["stories"]})
 
     def test_hot_card_rests(self):
+        config.save_settings({"cool_down": True})
         temps, real, sleep = [90, 80, 60], hardware.gpus, time.sleep
         hardware.gpus = lambda fresh=False: [{**self.card("Tesla P4", 8, 6.1), "temp": temps.pop(0) if len(temps) > 1 else temps[0]}]
         notes = []

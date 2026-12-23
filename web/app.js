@@ -21,6 +21,7 @@ async function send(kind, target, file, name) {
   const r = await fetch("/api/upload?" + q, {method: "POST", headers: {"X-Studio": "1"}, body: file});
   const v = await r.json();
   if (!r.ok) throw new Error(v.error);
+  return v;
 }
 let toastT;
 function toast(t, bad) { const e = $("#toast"); e.textContent = t; e.className = "on" + (bad ? " bad" : ""); clearTimeout(toastT); toastT = setTimeout(() => e.className = "", bad ? 8000 : 2800); }
@@ -72,12 +73,12 @@ function setupBanner() {
 const pages = {
   dash() {
     const st = S.state, jobs = st.jobs.filter(j => j.status === "running");
-    return `${setupBanner()}<div class="hero"><h1>What's your movie about?</h1><textarea id="quick" aria-label="Your story" placeholder="Emeka loses his job. His girlfriend Linda leaves him for a rich chief, not knowing the house she lives in is in Emeka's name...">${esc(S.draft.story)}</textarea>
+    return `${updateNotice()}${REMOTE ? phoneUpdate() : ""}${setupBanner()}<div class="hero"><h1>What's your movie about?</h1><textarea id="quick" aria-label="Your story" placeholder="Emeka loses his job. His girlfriend Linda leaves him for a rich chief, not knowing the house she lives in is in Emeka's name...">${esc(S.draft.story)}</textarea>
      <div class="row" style="margin-top:12px"><button class="acc big" data-do="quick">Continue</button><button class="big ghost" data-go="find">Get a story</button></div></div>
      ${st.projects.length ? "" : `<div class="notice"><div class="grow"><b>New here?</b><div class="small mut">A one-minute tour shows where everything is.</div></div><button data-do="tour">Show me around</button><button class="ghost" data-go="learn">Read the steps</button></div>`}
      ${jobs.length ? `<div class="card"><h2>Working now</h2>${jobs.map(jobRow).join("")}</div>` : ""}
      <div class="head" style="margin-bottom:12px"><h2 style="margin:0">Recent movies</h2>${st.projects.length > 8 ? `<button class="sm ghost" data-go="projects">See all</button>` : ""}</div>
-     ${st.projects.length ? projectCards(st.projects.slice(0, 8)) : `<div class="empty"><b>No movies yet</b>Write a story above to make the first one.</div>`}`;
+     ${st.projects.length ? projectCards(st.projects.slice(0, 8)) : `<div class="empty"><b>No movies yet</b>Write a story above to make the first one.</div>`}${madeHere()}`;
   },
   projects() {
     const p = S.state.projects;
@@ -87,13 +88,15 @@ const pages = {
     const o = {...S.choices.options, ...S.draft.options};
     return `<div class="head"><h1>New movie</h1></div><form id="newForm"><div class="card"><label class="f" for="n-story" style="margin-top:0">Your story</label>
      <textarea id="n-story" class="story" name="story" required placeholder="One paragraph is enough. Say who is in it, what goes wrong and how it ends.">${esc(S.draft.story)}</textarea>
+     <div class="row"><button type="button" class="sm" data-do="openDoc" data-to="n-story">Open a document</button><span class="small mut">Word or text</span></div>
      <label class="f" for="n-title">Title</label><input id="n-title" name="title" placeholder="Leave empty and the director chooses one" value="${esc(S.draft.title)}"></div>
      <div class="card"><h2>Look and sound</h2>${optionFields(o)}</div>
      <div class="row end"><button type="button" data-do="create" data-auto="0">Save without starting</button><button class="acc big" type="button" data-do="create" data-auto="1">Make the movie</button></div></form>`;
   },
   queue() {
     const j = [...S.state.jobs].reverse(), a = j.filter(live).reverse(), d = j.filter(x => !live(x)).slice(0, 40);
-    return `<div class="head"><h1>Queue</h1></div><div class="card">${a.length ? a.map(jobRow).join("") : `<p class="mut">Nothing is waiting.</p>`}</div>${d.length ? `<div class="card"><h2>Finished</h2>${d.map(jobRow).join("")}</div>` : ""}`;
+    const off = S.state.paused;
+    return `<div class="head"><h1>Queue</h1><div class="row">${d.length ? `<button class="ghost" data-do="clearQueue">Clear finished</button>` : ""}<button class="${off ? "acc" : ""}" data-do="pauseQueue" data-op="${off ? "resume" : "pause"}">${off ? "Go on" : "Pause"}</button></div></div>${off ? `<div class="notice"><div class="grow"><b>The queue is paused</b><div class="small mut">Downloads go on. Press Go on to continue with your films.</div></div></div>` : ""}<div class="card">${a.length ? a.map(jobRow).join("") : `<p class="mut">Nothing is waiting.</p>`}</div>${d.length ? `<div class="card"><h2>Finished</h2>${d.map(jobRow).join("")}</div>` : ""}`;
   },
   find: findPage, learn: learnPage, setup: setupPage, settings: settingsPage, project: projectPage
 };
@@ -102,6 +105,7 @@ function jobRow(j) {
   return `<div class="item"><span class="dot ${k}"></span><div class="grow"><b>${esc(j.title)}</b> <span class="mut small">${esc(film ? film.title : "")}</span>
    ${j.status === "running" ? bar(j) : ""}<div class="small ${j.error ? "err" : "mut"}">${esc(j.error || j.note || {queued: j.wait > 20 ? `Starts in about ${short(j.wait)}` : "Waiting", cancelled: "Stopped", done: "Done"}[j.status] || "")}</div></div>
    ${j.status === "running" && pace(j) ? `<span class="small pace">${pace(j)}</span>` : j.status === "queued" && j.left ? `<span class="mut small pace">Takes ${short(j.left)}</span>` : ""}
+   ${j.status === "queued" && S.page === "queue" && S.state.jobs.some(x => x !== j && x.status === "queued" && x.lane === j.lane && x.added < j.added) ? `<button class="sm ghost" data-do="firstJob" data-id="${j.id}">Do this next</button>` : ""}${/failed|cancelled/.test(j.status) && S.page === "queue" ? `<button class="sm" data-do="retryJob" data-id="${j.id}">Try again</button>` : ""}
    ${live(j) ? `<button class="sm" data-do="cancel" data-id="${j.id}">Stop</button>` : j.status === "done" && j.ended > j.started ? `<span class="mut small">${clock(j.ended - j.started)}</span>` : ""}</div>`;
 }
 
@@ -244,11 +248,6 @@ function enginesCard() {
   const row = (id, name, x) => `<div class="item"><span class="dot ${x.running ? "ok" : ""}"></span><div class="grow"><b>${name}</b> <span class="mut small">${x.running ? "Running" : x.installed ? "Starts when it's needed" : "Not installed"}</span>${e.errors[id] ? `<div class="small err pre">${esc(e.errors[id])}</div>` : ""}</div>${x.installed && !x.running ? `<button class="sm" data-do="engine" data-id="${id}" data-on="1">Start</button>` : x.ours ? `<button class="sm" data-do="engine" data-id="${id}">Stop</button>` : ""}</div>`;
   return `<div class="card"><h2>Engines</h2>${row("ollama", "AI Director", e.ollama)}${row("freevideo", "Video engine", e.freevideo)}${row("comfy", "ComfyUI", e.comfy)}</div>`;
 }
-function shareCard() {
-  const v = S.share;
-  if (!v) { api("share").then(r => { S.share = r.share; if (S.page === "settings") draw(true); }).catch(() => 0); return ""; }
-  return `<div class="card" id="share"><h2>Use it from your phone or another computer</h2>${v.on ? `<div class="row top"><div class="grow"><p>1. Connect the phone to the same Wi-Fi. 2. Scan the code with its camera, or open one of these addresses:</p>${v.urls.map(u => `<p><b class="sel">${esc(u)}</b></p>`).join("") || `<p class="err">This computer isn't on a network.</p>`}<p>Key: <b class="sel key">${esc(v.key)}</b></p><p class="mut small">Anyone with this key can use the app, so share it only with people you trust. If Windows asks, allow access on private networks.</p><div class="row" style="margin-top:12px"><button data-do="share" data-id="off">Turn off</button><button class="ghost" data-do="share" data-id="new">Make a new key</button></div></div>${v.qr ? `<img class="qr" src="${v.qr}" alt="Code to open the app on a phone">` : ""}</div>` : `<p class="mut">Your phone shows the same app: write stories, check pictures, follow the time left and watch films. The work is still done here.</p><button class="acc" data-do="share" style="margin-top:10px">Turn on</button>`}</div>`;
-}
 function settingsPage() {
   const s = S.settings, e = S.engines;
   if (!s) return `<p class="mut">Loading…</p>`;
@@ -257,7 +256,7 @@ function settingsPage() {
   const sel = (k, name, rows) => `<div><label class="f" for="s-${k}">${name}</label><select id="s-${k}" data-set="${k}">${opt(rows, s[k])}</select></div>`;
   const chk = (k, t) => `<label class="c"><input type="checkbox" data-set="${k}"${s[k] ? " checked" : ""}><span>${t}</span></label>`;
   const models = [["", "Choose the best one"], ...(e ? e.ollama.models : []).map(m => [m, m])];
-  return `<div class="head"><h1>Settings</h1><button class="acc" data-do="saveSettings">Save</button></div>${REMOTE ? "" : shareCard()}
+  return `<div class="head"><h1>Settings</h1><button class="acc" data-do="saveSettings">Save</button></div>${updateCard()}<div class="card row"><div class="grow"><h2 style="margin:0 0 2px">Phone and other computers</h2><div class="mut">${REMOTE ? "You're using the app from another device." : S.share && S.share.on ? "Phone access is on." : "Use this app from your phone."}</div></div><button data-go="phone">${REMOTE ? "More" : "Connect a phone"}</button></div>
    <div class="card"><h2>AI Director</h2><div class="cols">${sel("director", "Who writes the script", [["ollama", "This computer (free)"], ["gemini", "Gemini"], ["claude", "Claude"]])}${sel("ollama_model", "Model on this computer", models)}${key("gemini_key", "Gemini key")}${key("claude_key", "Claude key")}${key("hf_key", "Hugging Face key (for fast clips)")}</div><p class="mut small">Gemini writes scripts for free within its daily limit. Drawing pictures through the Gemini key costs money; the Gemini website is free.</p></div>
    <div class="card"><h2>Pictures and video</h2><div class="cols">${sel("image_engine", "Who draws the pictures", [["auto", "Choose for me"], ["freevideo", "Video engine (Qwen-Image)"], ["comfy", "ComfyUI"], ["vulkan", "Vulkan engine"], ["gemini", "Gemini key (paid)"], ["manual", "I bring them from Gemini"]])}${sel("video_engine", "Who makes the clips", [["auto", "Choose for me"], ["ltx", "Fast clips (LTX-2.5)"], ["vulkan", "Vulkan engine (no speech)"], ["freevideo", "Video engine (MiniMax H3)"], ["fasth3", "Light video engine (FastH3)"], ["comfy", "My own ComfyUI setup"], ["motion", "Moving pictures, no AI video"]])}</div>
     ${chk("still_fallback", "If a clip fails twice, use a moving picture and finish the film")}${chk("free_vram_between_stages", "Free graphics memory between steps (needed for 8 GB)")}${chk("cool_down", "Let the graphics card rest between clips when it gets hot")}<div class="cols"><div><label class="f" for="s-max_temp">Rest above (°C)</label><input id="s-max_temp" type="number" min="60" max="95" data-set="max_temp" value="${s.max_temp}"></div></div></div>
@@ -267,7 +266,7 @@ function settingsPage() {
 // ---- finding a story --------------------------------------------------------------------------------------------
 S.find = {site: "write", words: "", rows: null, story: null, was: ""};
 S.write = {title: "", rough: "", feel: "", place: "", end: "", size: "medium"};
-const SITES = [["write", "Write mine"], ["shelf", "Ready stories"], ["ideas", "New ideas"], ["tales", "Old tales"], ["wikipedia", "Wikipedia"]];
+const SITES = [["write", "Write mine"], ["shelf", "Ready stories"], ["films", "Example films"], ["ideas", "New ideas"], ["tales", "Old tales"], ["wikipedia", "Wikipedia"]];
 const HINT = {ideas: "The AI director invents five stories about your subject.", tales: "Folk tales and old books on Wikisource. Most are free to adapt, but check the page before you publish.", wikipedia: "History, legends, places and events. Use it for facts and write your own version."};
 const TRY = {ideas: ["A family fight over land", "A pastor with a secret", "Village girl in Lagos", "A twin who comes back"], tales: ["Folk stories Nigeria", "Tortoise", "Anansi", "Fairy tales"], wikipedia: ["Queen Amina", "Moremi Ajasoro", "Yaa Asantewaa", "Benin Expedition 1897"]};
 const ORIGIN = {written: "Written with AI", internet: "From the internet", mine: "Yours", ready: "Sample"};
@@ -278,7 +277,7 @@ function writeTab() {
   const sel = (k, name, rows) => `<div><label class="f" for="w-${k}">${name}</label><select id="w-${k}" data-w="${k}">${opt(rows, w[k])}</select></div>`;
   return `<div class="card">${inp("title", "Title", "The House on Palm Street")}
    <label class="f" for="w-rough">Your rough idea</label><textarea id="w-rough" class="story" data-w="rough" placeholder="A man loses his job, his girlfriend leaves him for a rich chief. Later she finds out the house belongs to him. Make it emotional, he forgives her at the end.">${esc(w.rough)}</textarea>
-   <p class="mut small">A title is enough. Anything you add here is kept, and the AI writes the rest.</p>
+   <div class="row"><button class="sm" data-do="openDoc" data-to="w-rough">Open a document</button></div><p class="mut small">A title is enough. Anything you add here is kept, and the AI writes the rest.</p>
    <div class="cols">${sel("feel", "Feeling", [["", "Let the story decide"], ["emotional family drama", "Emotional drama"], ["suspense and betrayal", "Suspense"], ["romantic", "Romance"], ["funny", "Comedy"], ["scary", "Horror"], ["inspiring, with a moral lesson", "Moral lesson"], ["epic village legend", "Village epic"]])}${inp("place", "Where it happens", "Lagos, a village, Accra")}${sel("end", "Ending", [["", "Let the story decide"], ["happy", "Happy"], ["sad", "Sad"], ["a shocking twist", "Shocking twist"], ["open, for a part two", "To be continued"]])}${sel("size", "Length", [["short", "Short, for up to 1 minute"], ["medium", "Medium, for 2 to 3 minutes"], ["long", "Long, for 5 minutes or more"]])}</div>
    <div class="row" style="margin-top:14px"><button class="acc" data-do="writeStory" ${on ? "disabled" : ""}>${on ? "Writing…" : "Write the story"}</button>${on ? `<span class="small mut">${esc(j.note || "Waiting for the current work to finish")} ${pace(j)}</span>` : ""}</div>${on ? bar(j) : j && j.status === "failed" ? `<div class="err small" style="margin-top:8px">${esc(j.error)}</div>` : ""}</div>`;
 }
@@ -286,7 +285,7 @@ function shelfTab() {
   const rows = S.shelf;
   if (!rows) return `<p class="mut">Loading stories…</p>`;
   return `<div class="card row"><div class="grow"><b>Get more from the internet</b><div class="small mut">Eight African stories at a time from African Storybook. They're free to adapt, also for money, if you name the writer.</div></div><button class="acc" data-do="pullStories">Get new stories</button></div>
-   <div class="ideas">${rows.map(s => `<div class="card"><div class="row top" style="margin:0;padding:0"><h2 class="grow">${esc(s.title)}</h2><span class="pill">${ORIGIN[s.from] || ""}</span></div><p>${esc(opening(s.text))}</p>${s.from === "internet" ? `<p class="mut small">${esc(s.credit)}</p>` : ""}<div class="row"><button class="acc sm" data-do="useShelf" data-id="${s.id}">Make this movie</button><button class="sm" data-do="openShelf" data-id="${s.id}">Read or change</button><button class="sm ghost del" data-do="dropShelf" data-id="${s.id}">Remove</button></div></div>`).join("")}</div>`;
+   <div class="ideas">${rows.map(s => `<div class="card">${s.image ? `<img class="cover" src="/${esc(s.image)}" alt="" loading="lazy">` : ""}<div class="row top" style="margin:0;padding:0"><h2 class="grow">${esc(s.title)}</h2><span class="pill">${ORIGIN[s.from] || ""}</span></div><p>${esc(opening(s.text))}</p>${s.from === "internet" ? `<p class="mut small">${esc(s.credit)}</p>` : ""}<div class="row"><button class="acc sm" data-do="useShelf" data-id="${s.id}">Make this movie</button><button class="sm" data-do="openShelf" data-id="${s.id}">Read or change</button><button class="sm ghost del" data-do="dropShelf" data-id="${s.id}">Remove</button></div></div>`).join("")}</div>`;
 }
 function findPage() {
   const f = S.find, job = S.state.jobs.filter(j => j.kind === "ideas").pop(), busy = f.site === "ideas" && job && live(job) ? job : null;
@@ -296,7 +295,7 @@ function findPage() {
     ${busy ? `${bar(busy)}<div class="small mut">${esc(busy.note || "Waiting for the current work to finish")} ${pace(busy)}</div>` : f.site === "ideas" && job && job.status === "failed" ? `<div class="err small">${esc(job.error)}</div>` : ""}</div>${f.story ? storyCard(f.story) : list}`;
   return `<div class="head"><div><h1>Stories</h1><p>Write one from a rough idea, or start from one that's ready.</p></div></div>
    <div class="tabs" role="tablist">${SITES.map(([k, t]) => `<button role="tab" data-do="site" data-id="${k}" class="${f.site === k ? "on" : ""}" aria-selected="${f.site === k}">${t}</button>`).join("")}</div>
-   ${f.site === "write" ? writeTab() : f.site === "shelf" ? shelfTab() : search()}`;
+   ${f.site === "write" ? writeTab() : f.site === "shelf" ? shelfTab() : f.site === "films" ? samplesTab() : search()}`;
 }
 function storyWindow(s) {
   editing = s.id; actions._story = s;
@@ -318,17 +317,24 @@ const LESSONS = [
   ["Check the script", "The director writes the cast, scenes and shots, then waits for you. Click Edit on a shot to change its words, camera or action. Then press Approve and draw pictures.", "projects", "Open Projects"],
   ["Check the pictures", "Redraw any picture you don't like, or make it in Gemini, which also makes the film faster: copy the prompt in the Gemini pictures tab, copy the picture there, come back and press Ctrl+V.", "projects", "Open Projects"],
   ["Make the clips", "This is the long part. The movie page shows how far the whole film is and when it will be ready. Set Time for making clips if you're in a hurry.", "queue", "Open Queue"],
-  ["Watch and share", "Open the Film tab to watch it, add music or make it again. Show the file opens the folder with your MP4.", "projects", "Open Projects"]];
+  ["Watch and share", "Open the Film tab to watch it, add music or make it again. Show the file opens the folder with your MP4.", "projects", "Open Projects"],
+  ["See how it all connects", "The Workflow page shows every step as a box: who does it, whether it works and how far your movie is. If something is missing, press Connect everything.", "workflow", "Open Workflow"],
+  ["Use your phone", "Turn on phone access, scan the code, and follow your film from the sofa. The computer does the work.", "phone", "Open Phone"]];
 const ASKED = [
+  ["How do I update the app?", "Press Check for updates at the bottom left, or in Settings. If there is a new version, press Update: it is fetched from GitHub, checked and installed, and the app opens again. Your movies, settings and engines stay."],
+  ["My phone can't connect. What now?", "Both must be on the same Wi-Fi, and the app must be open on the computer. On Windows, open Phone and press Let phones through, then choose Yes. A VPN on the computer or phone can also block it, so switch it off for a moment. Guest Wi-Fi often keeps devices apart."],
+  ["Can I use a ComfyUI workflow from the internet?", "Yes. Open it in ComfyUI and make sure it runs there. Then choose Workflow, Export (API), and bring the file to the Workflow page here. The app connects the prompt, picture, size and seed by itself."],
+  ["Can I turn a document into a film or into speech?", "Yes. Press Open a document in New movie, Stories or Voices and choose a Word or text file."],
+  ["How do I change the order of the work?", "Open Queue. Do this next moves a job to the front, Pause waits after the current job, and Try again repeats one that failed."],
   ["Which graphics cards work?", "Most cards with 8 GB from NVIDIA, AMD and Intel. RTX 30-series and newer run everything. AMD RX 5700 and older cards use the Vulkan engine, which makes clips without speech. Setup has the full list and a button that tests your card."],
   ["Which small server card should I buy?", "Low-profile cards that fit: T4 (16 GB), A2 (16 GB) and L4 (24 GB) for servers, or RTX A2000 (12 GB) and RTX 4000 SFF Ada (20 GB), which have their own fan. L4 and RTX 4000 SFF Ada are the fast ones. P4 (8 GB) works on paper but is the slowest. Server cards need a fan blowing through them, have no screen output, and need Above 4G Decoding turned on in the BIOS."],
   ["How do I finish a 2-minute film in about 30 minutes?", "Install Fast clips and bring the pictures from Gemini, so the card only makes clips. Choose Draft, Fewer pictures, and 30 minutes for making clips. One person measured 30 seconds of film in about 8 minutes on an RTX 5060 with 8 GB and 32 GB of memory. Older cards are slower."],
   ["Why is it slow even though the card isn't full?", "The models are bigger than 8 GB, so parts of them wait in the computer's memory and move over when needed. 32 GB of memory and an SSD help most."],
   ["Can I sell my films?", "Read the licence of the engine you used first. MiniMax H3 limits use in some countries. LTX-2.5 is free unless your company earns $10 million a year or more."]];
 function learnPage() {
-  return `<div class="head"><div><h1>Learn</h1><p>From a paragraph to a finished film in seven steps.</p></div><button class="acc" data-do="tour">Show me around</button></div>
+  return `<div class="head"><div><h1>Learn</h1><p>From a paragraph to a finished film, step by step.</p></div><button class="acc" data-do="tour">Show me around</button></div>
    <ol class="lessons">${LESSONS.map(([t, d, to, b], i) => `<li class="card"><span class="num">${i + 1}</span><div class="grow"><h2>${t}</h2><p>${d}</p></div><button data-go="${to}">${b}</button></li>`).join("")}</ol>
-   <div class="card"><h2>Common questions</h2>${ASKED.map(([q, a]) => `<details><summary>${q}</summary><p class="mut">${a}</p></details>`).join("")}</div>`;
+   <div class="card"><div class="row"><h2 class="grow" style="margin:0">Common questions</h2><input id="helpFind" type="search" style="width:min(280px,100%)" aria-label="Search the questions" placeholder="Search the questions"></div>${ASKED.map(([q, a]) => `<details data-help><summary>${q}</summary><p class="mut">${a}</p></details>`).join("")}</div>`;
 }
 const TOUR = [["dash", "Start here", "Type a story and press Continue. Your recent movies are below it."], ["find", "No story yet?", "Type a title or a rough idea and the AI writes the story, or pick a ready one."], ["new", "Choose the look", "Style, length, shape, voices and how much time the clips may take."], ["projects", "Your movies", "Each movie has its script, cast, shots, Gemini pictures and finished film."], ["queue", "What's happening", "Everything the app is making or downloading, with its progress."], ["setup", "Install the engines", "Do this first. One button installs everything your card can use."], ["learn", "Come back any time", "The full steps and common questions are here."]];
 let tourAt = -1;
@@ -393,7 +399,7 @@ const actions = {
   async stop() { await api("autopilot", {id: S.pid, on: false}); toast("Stopped"); },
   async autopilot() { await api("autopilot", {id: S.pid}); },
   async approve(b) { await api("approve", {id: S.pid, what: b.dataset.what}); },
-  async share(b) { S.share = (await api("share", {on: b.dataset.id !== "off", fresh: b.dataset.id === "new"})).share; draw(true); },
+  async share(b) { S.share = (await api("share", {on: b.dataset.id !== "off", fresh: b.dataset.id === "new"})).share; draw(true); if (b.dataset.id !== "off") main.scrollTop = 0; },
   async folder() { await api("open", {id: S.pid}); },
   async showFile(b) { await api("open", {id: S.pid, file: b.dataset.file}); },
   deleteProject() { show(`<h2>Delete this movie?</h2><p>"${esc(proj().title || "Untitled movie")}" moves to the .trash folder inside your movies folder.</p><div class="row end" style="margin-top:16px"><button data-do="close">Keep it</button><button class="del" data-do="reallyDelete">Delete</button></div>`); },
@@ -500,27 +506,198 @@ async function many(files) {
 }
 function keepDraft() { const f = $("#newForm"); if (f) { S.draft.story = f.story.value; S.draft.title = f.title.value; S.draft.options = {...S.draft.options, ...readOptions(f)}; } }
 
+// ---- the workflow: every step, who does it, and whether it's connected ------------------------------------------
+S.flowPid = "";
+const STEP_ICON = {story: "✎", director: "☰", pictures: "▦", voices: "♪", clips: "▶", film: "✂", watch: "⇱"};
+const STEP_WORDS = {story: "Your paragraph, or one from Stories", director: "Turns the story into cast, scenes and shots", pictures: "Draws the cast and one picture per shot", voices: "Reads the lines and the narrator", clips: "Brings each picture to life", film: "Joins clips, voices, music and subtitles", watch: "Play it, save it, send it"};
+const STEP_JOBS = {director: ["bible", "scene"], pictures: ["cast", "image"], clips: ["video"], film: ["film"]};
+const STEP_RUN = {pictures: ["images", "Draw missing"], clips: ["clips", "Make missing"], film: ["film", "Put together"]};
+function flowNode(n, f) {
+  const jobs = S.state.jobs.filter(j => live(j) && (j.pid === S.flowPid && (STEP_JOBS[n.id] || []).includes(j.kind) || n.part && j.kind === n.part)), now = jobs.find(j => j.status === "running");
+  const said = f.checked ? f.checked[n.id] : undefined, why = said || n.why || "", ok = n.ok && !said, full = n.of > 0 && n.done >= n.of, before = {clips: "pictures", film: "pictures", pictures: "director"}[n.id], run = before && (f.steps.find(x => x.id === before).done || 0) > 0 ? STEP_RUN[n.id] : null;
+  const cls = now ? "run" : !ok ? "bad" : full ? "full" : "ok";
+  return `<section class="node ${cls}" data-node="${n.id}" aria-label="${n.name}"><div class="row nh"><span class="ico" aria-hidden="true">${STEP_ICON[n.id]}</span><b class="grow">${n.name}</b>${n.of > 0 ? `<span class="pill ${full ? "ok" : ""}">${n.of === 1 ? (full ? "Done" : "Not yet") : `${n.done} of ${n.of}`}</span>` : `<span class="pill ${ok ? "ok" : "warn"}">${ok ? said === "" && f.checked ? "Checked" : "Ready" : "Not connected"}</span>`}</div>
+   <div class="small mut">${STEP_WORDS[n.id]}</div>
+   ${n.pick ? `<select data-flow="${n.pick.key}" aria-label="Who does this: ${n.name}">${n.pick.rows.map(([v, t, has]) => `<option value="${v}" ${v === n.pick.value ? "selected" : ""} ${has || v === n.pick.value ? "" : "disabled"}>${esc(t)}${has ? "" : n.pick.key === "director" && v !== "ollama" ? " (needs a key)" : " (not installed)"}</option>`).join("")}</select>${n.pick.value === "auto" && n.by ? `<div class="small">Now: ${esc(n.by)}</div>` : ""}` : `<div class="small">${esc(n.by)}</div>`}
+   ${now ? `${bar(now)}<div class="small mut">${esc(now.note || now.title)} ${pace(now)}</div>` : why ? `<div class="small warnt">${esc(why)}</div>` : ""}
+   <div class="row nf">${!ok && !now && n.part ? `<button class="sm acc" data-go="setup">Install</button>` : ""}${ok && !now && run && S.flowPid && !full ? `<button class="sm" data-do="flowRun" data-what="${run[0]}">${run[1]}</button>` : ""}${n.go && !(REMOTE && n.go === "phone") ? `<button class="sm ghost" data-go="${n.go}">${{find: "Get a story", voices: "Try the voices", phone: "Connect a phone"}[n.go]}</button>` : ""}${n.id === "watch" && S.flowPid ? `<button class="sm" data-open="${S.flowPid}">Open the movie</button>` : ""}</div></section>`;
+}
+function workflowPage() {
+  const f = S.flow, films = S.state.projects;
+  if (!f) { load.workflow().catch(e => toast(e.message, 1)); return `<div class="head"><h1>Workflow</h1></div><p class="mut">Looking at every step…</p>`; }
+  const broken = f.steps.filter(n => !n.ok || f.checked && f.checked[n.id]), p = films.find(x => x.id === S.flowPid);
+  return `<div class="head"><div><h1>Workflow</h1><p>How your story becomes a film, step by step. Choose who does each one.</p></div><div class="row"><button data-do="checkFlow">Check the connections</button><button class="acc" data-do="connectAll">Connect everything</button></div></div>
+   <div class="row" style="margin-bottom:14px"><label class="small" for="flowFilm">Follow a movie</label><select id="flowFilm" style="width:auto;max-width:320px">${opt([["", "None"], ...films.map(x => [x.id, x.title])], S.flowPid)}</select>${p ? `${p.stage === "done" ? `<span class="pill ok">Finished</span>` : p.autopilot && S.state.jobs.some(j => live(j) && j.pid === p.id) ? `<span class="pill acc">Working</span>` : `<button class="acc sm" data-do="flowAll">Run every step</button>`}${p.forecast && p.stage !== "done" ? `<span class="small mut">${filmPace(p.forecast)}</span>` : ""}` : ""}<span class="grow"></span><span class="small ${broken.length ? "warnt" : "okt"}">${broken.length ? `${broken.length} ${broken.length === 1 ? "step needs" : "steps need"} attention` : f.checked ? "Every connection works" : "Everything is connected"}</span></div>
+   <div class="flow"><svg id="wires" aria-hidden="true"></svg>${f.steps.map(n => flowNode(n, f)).join("")}</div>
+   <div class="card"><h2>Your own ComfyUI workflows</h2><p class="mut">Found a workflow you like on the internet? In ComfyUI choose Workflow, then Export (API), and bring the file here. The app finds the places for the prompt, picture, size and seed and connects them by itself.</p>
+    ${["image", "video"].map(k => `<div class="item"><div class="grow"><b>${k === "image" ? "Pictures" : "Clips"}</b> <span class="mut small">${f.own[k] ? "Your workflow is connected" : "Uses the built-in workflow"}</span></div>${f.own[k] ? `<button class="sm ghost" data-do="dropFlow" data-id="${k}">Use the built-in one</button>` : ""}<button class="sm" data-do="addFlow" data-id="${k}">${f.own[k] ? "Replace" : "Bring a workflow"}</button></div>`).join("")}
+    <details class="small"><summary>Save a built-in workflow as a file</summary><p class="mut">Open it in ComfyUI, change what you like, export it again and bring it back.</p><div class="row">${[["klein", "Pictures: FLUX.2 Klein"], ["zimage", "Pictures: Z-Image"], ["ltx", "Clips: LTX-2.5"], ["h3", "Clips: MiniMax H3"], ["fasth3", "Clips: FastH3"]].map(([k, t]) => `<button class="sm" data-do="saveFlow" data-id="${k}">${t}</button>`).join("")}</div></details>
+    ${f.comfy_url && !REMOTE ? `<p class="small"><a href="${esc(f.comfy_url)}" target="_blank" rel="noopener">Open ComfyUI</a> to see and edit workflows as boxes and lines.</p>` : ""}</div>`;
+}
+function wires() {
+  const box = $(".flow"), svg = $("#wires");
+  if (!box || !S.flow) return;
+  const o = box.getBoundingClientRect(), at = id => { const n = $(`[data-node="${id}"]`, box); return n && {r: n.getBoundingClientRect(), n}; };
+  svg.setAttribute("viewBox", `0 0 ${o.width} ${o.height}`);
+  svg.innerHTML = S.flow.links.map(([a, b]) => {
+    const A = at(a), B = at(b); if (!A || !B) return "";
+    const p = A.r, q = B.r, cls = B.n.classList.contains("run") ? "run" : A.n.classList.contains("bad") || B.n.classList.contains("bad") ? "bad" : "ok";
+    if (q.left > p.right - 4) { const x1 = p.right - o.left, y1 = p.top + p.height / 2 - o.top, x2 = q.left - o.left, y2 = q.top + q.height / 2 - o.top, m = Math.max(14, (x2 - x1) / 2); return `<path class="${cls}" d="M${x1} ${y1}C${x1 + m} ${y1} ${x2 - m} ${y2} ${x2} ${y2}"/>`; }
+    const x1 = p.left + p.width / 2 - o.left, y1 = p.bottom - o.top, x2 = q.left + q.width / 2 - o.left, y2 = q.top - o.top, m = Math.max(10, (y2 - y1) / 2); return `<path class="${cls}" d="M${x1} ${y1}C${x1} ${y1 + m} ${x2} ${y2 - m} ${x2} ${y2}"/>`;
+  }).join("");
+}
+addEventListener("resize", wires);
+
+// ---- voices -----------------------------------------------------------------------------------------------------
+S.say = {text: "", voice: "bm_george", speed: 1};
+function voicesPage() {
+  const v = S.say, r = S.speeches;
+  if (!r) { load.voices().catch(e => toast(e.message, 1)); return `<div class="head"><h1>Voices</h1></div><p class="mut">Loading…</p>`; }
+  return `<div class="head"><div><h1>Voices</h1><p>Turn any text or document into speech. It works on this computer, without internet.</p></div></div>
+   <div class="card"><label class="f" for="say" style="margin-top:0">Text</label><textarea id="say" class="story" data-say="text" maxlength="4000" placeholder="Long ago, in a village by a wide river, a drum sounded every night…">${esc(v.text)}</textarea>
+    <div class="row"><button class="sm" data-do="openDoc" data-to="say">Open a document</button><span class="small mut">Word (.docx) or text, up to 4,000 letters at a time</span></div>
+    <div class="cols"><div><label class="f" for="sayVoice">Voice</label><select id="sayVoice" data-say="voice">${opt(Object.entries(S.choices.voices), v.voice)}</select></div><div><label class="f" for="saySpeed">Speed</label><select id="saySpeed" data-say="speed">${opt([["0.8", "Slow"], ["0.9", "A little slow"], ["1", "Normal"], ["1.1", "A little fast"], ["1.25", "Fast"]], String(v.speed))}</select></div></div>
+    <div class="row" style="margin-top:14px"><button class="acc" data-do="speak" ${S.speaking ? "disabled" : ""}>${S.speaking ? "Reading…" : "Read it aloud"}</button><span class="small mut">${r.ready ? "" : "The first time, the voices are fetched: about 110 MB."}</span></div></div>
+   ${r.speeches.length ? `<div class="card"><h2>Recordings</h2>${r.speeches.map(x => `<div class="item"><div class="grow"><b class="one">${esc(x.text)}</b><div class="small mut">${esc((S.choices.voices[x.voice] || "").split(",")[0])}, ${clock(x.seconds)}</div><audio controls preload="none" src="/speech/${x.file}"></audio></div><a class="btn sm" href="/speech/${x.file}" download="speech-${x.id}.wav">Save</a><button class="sm ghost del" data-do="dropSpeech" data-id="${x.id}">Delete</button></div>`).join("")}</div>` : ""}`;
+}
+
+// ---- phone ------------------------------------------------------------------------------------------------------
+const ago = t => { const s = Date.now() / 1000 - t; return s < 20 ? "just now" : s < 5400 ? `${Math.max(1, Math.round(s / 60))} min ago` : `${Math.round(s / 3600)} h ago`; };
+function phonePage() {
+  const v = S.share, u = S.state.update || {};
+  if (REMOTE) return `<div class="head"><h1>Phone</h1></div><div class="card"><h2>You're connected</h2><p class="mut">This is the app on your computer. Films are made there, so keep it switched on and stay on the same Wi-Fi.</p></div>
+   ${/wv\)/.test(navigator.userAgent) ? phoneUpdate() || `<div class="card"><h2>Phone app</h2><p class="mut">Your phone app is up to date. New features arrive by themselves when the computer is updated.</p></div>` : `<div class="card"><h2>Keep it on your home screen</h2><p><b>Android:</b> <a href="${esc(u.apk || "https://github.com/adamu3k/adatech-ai-gen/releases/latest")}">Get the Android app</a>, or open the browser menu and choose Add to Home screen.</p><p><b>iPhone:</b> press Share in Safari, then Add to Home Screen.</p></div>`}`;
+  if (!v) { load.phone().catch(e => toast(e.message, 1)); return `<div class="head"><h1>Phone</h1></div><p class="mut">Loading…</p>`; }
+  const near = v.seen.at && Date.now() / 1000 - v.seen.at < 30;
+  return `<div class="head"><div><h1>Phone</h1><p>Use this app from your phone, a tablet or another computer. The work is still done here.</p></div></div>
+   ${v.on ? `<div class="card" id="share"><div class="row top"><div class="grow"><h2>1. Scan this code</h2><p>Connect the phone to the same Wi-Fi, open its camera and point it at the code. The app opens, already signed in.</p><h2 style="margin-top:16px">Or use the Android app</h2><p>Open it, press <b>Find my computer</b>, then type this key:</p><p><b class="sel key">${esc(v.key)}</b></p>
+     <details class="small"><summary>Type the address instead</summary>${v.urls.map(x => `<p><b class="sel">${esc(x)}</b></p>`).join("") || `<p class="err">This computer isn't on a network.</p>`}</details></div>${v.qr ? `<img class="qr" src="${v.qr}" alt="Code to open the app on a phone">` : ""}</div>
+     <div class="whole row"><span class="dot ${near ? "ok" : v.seen.at ? "" : "warn"}"></span><span class="grow">${v.seen.at ? `${esc(v.seen.who)} connected ${ago(v.seen.at)}.` : "No phone has connected yet."}</span></div></div>
+     ${v.windows ? `<div class="card row"><div class="grow"><h2>2. The phone can't connect?</h2><p class="mut">Windows usually blocks phones until you allow them. Press the button and choose Yes. Only devices on your own network get in.</p></div><button class="${v.seen.at ? "" : "acc"}" data-do="firewall">Let phones through</button></div>` : ""}
+     <div class="card row top"><div class="grow"><h2>Get the Android app</h2><p class="mut">Scan this code with the phone, download the file and open it. If Android asks, allow your browser to install apps. On an iPhone, open the first code in Safari, press Share, then Add to Home Screen.</p></div>${v.qr_apk ? `<img class="qr small-qr" src="${v.qr_apk}" alt="Code to download the Android app">` : ""}</div>
+     <div class="card"><h2>Who can use it</h2><p class="mut">Anyone on your network who has the key can use the app, so share it only with people you trust. A new key signs everyone out.</p><div class="row" style="margin-top:10px"><button data-do="share" data-id="new">Make a new key</button><button class="ghost" data-do="share" data-id="off">Turn phone access off</button></div></div>`
+   : `<div class="card"><h2>Phone access is off</h2><p class="mut">Turn it on to write stories, check pictures, follow the time left and watch films on your phone.</p><button class="acc big" data-do="share" style="margin-top:12px">Turn on phone access</button></div>`}`;
+}
+
+// ---- updates ----------------------------------------------------------------------------------------------------
+const older = (a, b) => { const x = a.split(".").map(Number), y = b.split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); return false; };
+function phoneUpdate() {        // the phone app is only a frame around these pages, so it rarely needs renewing
+  const m = navigator.userAgent.match(/AdatechApp\/([\d.]+)/), u = S.state.update || {};
+  if (!/wv\)/.test(navigator.userAgent) || !u.apk || m && !older(m[1], "1.3.0")) return "";
+  return `<div class="notice"><div class="grow"><b>There's a newer phone app</b><div class="small mut">Download it and open the file to install it over this one.</div></div><a class="btn" href="${esc(u.apk)}">Get it</a></div>`;
+}
+function updateNotice() {
+  const u = S.state.update;
+  if (!u || !u.newer || S.laterFor === u.latest) return "";
+  return `<div class="notice"><div class="grow"><b>Version ${esc(u.latest)} is ready</b><div class="small mut">Your movies, settings and engines stay as they are.</div></div><button class="acc" data-do="askUpdate">Update</button><button class="ghost" data-do="laterUpdate">Later</button></div>`;
+}
+function updateCard() {
+  const u = S.upd, s = S.settings || {};
+  if (!u) { load.update().catch(() => 0); return ""; }
+  return `<div class="card" id="updates"><div class="row"><div class="grow"><h2 style="margin:0 0 2px">Updates</h2><div class="mut">You have version ${esc(u.now)}.${u.newer ? ` <b class="okt">Version ${esc(u.latest)} is ready.</b>` : u.latest ? ` That's the newest one. Checked ${ago(u.checked)}.` : ""}</div></div><button data-do="checkUpdate">Check for updates</button>${u.newer ? `<button class="acc" data-do="askUpdate">Update</button>` : ""}</div>
+   ${u.missed ? `<p class="err small">The update to ${esc(u.missed)} didn't finish. Try it again, or get it from the <a href="${esc(u.page)}" target="_blank" rel="noopener">download page</a>.</p>` : ""}${u.error ? `<p class="err small">${esc(u.error)}</p>` : ""}
+   <label class="c"><input type="checkbox" data-now="check_updates" ${s.check_updates ? "checked" : ""}><span>Look for a new version once a day</span></label></div>`;
+}
+function updateWindow() {
+  const u = S.state && S.state.update || {}, n = S.updating;
+  if (!n) return;
+  const html = u.error ? `<h2>The update didn't work</h2><p class="err">${esc(u.error)}</p><p class="mut">Nothing was changed.</p><div class="row end"><a class="btn" href="${esc(S.upd ? S.upd.page : "")}" target="_blank" rel="noopener">Download page</a><button data-do="endUpdate">Close</button></div>`
+    : `<h2>Updating to version ${esc(n)}</h2>${bar({progress: u.progress || 0})}<p>${esc(u.note || "Starting")}</p><p class="mut small">The app closes and opens again by itself. This takes a minute or two.</p>`;
+  if (dlg.innerHTML !== html || !dlg.open) show(html);
+}
+
+// ---- examples ---------------------------------------------------------------------------------------------------
+const madeHere = () => { if (!S.samples) { load.samples().catch(() => 0); return ""; } return S.samples.length ? `<div class="head" style="margin:26px 0 12px"><h2 style="margin:0">Made with this app</h2></div><div class="ideas films">${S.samples.map(sampleCard).join("")}</div>` : ""; };
+const sampleCard = x => `<div class="card sample"><video controls preload="none" playsinline poster="/${x.pictures[x.pictures.length - 1]}" src="/${x.film}"></video><h2>${esc(x.title)}</h2><p>${esc(x.logline)}</p><p class="mut small">${esc(x.made)}</p><div class="strip">${x.pictures.map(f => `<img src="/${f}" alt="" loading="lazy">`).join("")}</div><div class="row"><button class="acc sm" data-do="openSample" data-id="${x.id}">See how it was made</button><button class="sm" data-do="sampleStory" data-id="${x.id}">Use this story</button></div></div>`;
+function samplesTab() {
+  const r = S.samples;
+  if (!r) { load.samples().catch(() => 0); return `<p class="mut">Loading…</p>`; }
+  return r.length ? `<p class="mut" style="margin-bottom:14px">These short films were made with this app. Open one to see its script, pictures and clips, and change anything you like.</p><div class="ideas films">${r.map(sampleCard).join("")}</div>` : `<div class="empty"><b>No examples in this copy</b></div>`;
+}
+
+Object.assign(actions, {
+  async checkFlow() { S.flow = await api("workflow", {id: S.flowPid, check: true}); draw(true); const n = Object.values(S.flow.checked).filter(Boolean).length; toast(n ? `${n} ${n === 1 ? "step needs" : "steps need"} attention` : "Every connection works", n > 0); },
+  async connectAll() {
+    const r = await api("connect"); await load.engines(); await load.workflow(); await poll();
+    if (!r.fixed.length && !r.installing.length && !r.asks.length) return actions.checkFlow();
+    show(`<h2>Connecting everything</h2>${r.fixed.map(t => `<p>✓ ${esc(t)}</p>`).join("")}${r.installing.length ? `<p>The missing parts are being installed now. You can follow them in Setup.</p>` : ""}${r.asks.length ? `<p>${esc(r.asks.join(" and "))} can also run on this computer. Read and accept its licence in Setup first.</p>` : ""}<div class="row end" style="margin-top:16px"><button data-do="close">Close</button><button class="acc" data-do="toSetup">Open Setup</button></div>`);
+  },
+  toSetup() { close(); go("setup"); },
+  async flowRun(b) { const r = await api("make", {id: S.flowPid, what: b.dataset.what}); toast(r.queued ? `${r.queued} added to the queue` : "Nothing is missing"); await load.workflow(); },
+  async flowAll() { await api("autopilot", {id: S.flowPid}); toast("Started. It stops when it needs your approval"); await poll(); },
+  async addFlow(b) { const f = await pick(".json,application/json"); if (!f[0]) return; const r = await send("workflow", b.dataset.id, f[0]); await load.workflow(); toast("Connected: " + r.found.join(", ")); },
+  async dropFlow(b) { await api("workflow_drop", {kind: b.dataset.id}); await load.workflow(); toast("The built-in workflow is used again"); },
+  async saveFlow(b) { const r = await api("workflow_file", {which: b.dataset.id}), a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(r.workflow, null, 1)], {type: "application/json"})); a.download = r.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
+  async speak() {
+    if (!S.say.text.trim()) throw new Error("Type or open some text first.");
+    S.speaking = true; draw(true);
+    try { const r = await api("speak", S.say); await load.voices(); new Audio("/speech/" + r.speech.file).play().catch(() => 0); } finally { S.speaking = false; draw(true); }
+  },
+  async dropSpeech(b) { S.speeches = await api("speeches", {drop: b.dataset.id}); draw(true); },
+  async openDoc(b) {
+    const f = await pick(".docx,.txt,.md,.srt"); if (!f[0]) return;
+    const d = (await send("document", "", f[0])).document, to = b.dataset.to, most = to === "say" ? 4000 : to === "w-rough" ? 3000 : 6000, t = d.text.slice(0, most), e = $("#" + to);
+    e.value = t; if (to === "say") S.say.text = t; else if (to === "w-rough") S.write.rough = t; else { const n = $("#n-title"); if (n && !n.value) n.value = d.title; keepDraft(); }
+    toast(d.text.length > most ? `Added the first ${most.toLocaleString()} letters` : "Added");
+  },
+  async firewall() { await api("firewall"); toast("Done. Try the phone again"); },
+  async checkUpdate() { S.upd = (await api("update", {check: true})).update; await poll(); draw(true); toast(S.upd.newer ? `Version ${S.upd.latest} is ready` : "You have the newest version"); },
+  laterUpdate() { S.laterFor = S.state.update.latest; draw(true); },
+  async askUpdate() {
+    await load.update(); const u = S.upd, busy = S.state.jobs.some(j => j.status === "running");
+    show(`<h2>Update to version ${esc(u.latest)}</h2><p>${u.can ? `This downloads ${u.size > 2 ** 20 ? Math.round(u.size / 2 ** 20) + " MB" : "a small file"} from GitHub, then the app closes and opens again. Your movies, settings and engines stay as they are.` : u.kind === "source" ? "This copy runs from its source code. Get the new version with git pull." : "This portable copy can't replace itself. Download the new version and unpack it over this one."}</p>${busy ? `<p class="warnt">Something is being made right now. It starts again after the update.</p>` : ""}${u.notes ? `<details><summary>What's new</summary><div class="pre small">${esc(u.notes.replace(/[*#`]/g, ""))}</div></details>` : ""}<div class="row end" style="margin-top:16px"><button data-do="close">Not now</button>${u.can ? `<button class="acc" data-do="doUpdate">Update now</button>` : `<a class="btn" href="${esc(u.page)}" target="_blank" rel="noopener">Open the download page</a>`}</div>`);
+  },
+  async doUpdate() { await api("update_install"); S.updating = S.upd.latest; await poll(); updateWindow(); },
+  endUpdate() { S.updating = ""; close(); load.update(); },
+  async openSample(b) { const r = await api("sample_open", {sample: b.dataset.id}); open(r.id, "scenes"); toast("Copied into your projects"); },
+  sampleStory(b) { const x = S.samples.find(s => s.id === b.dataset.id); useText(x.title, x.story, false); },
+  async pauseQueue(b) { await api("queue", {op: b.dataset.op}); await poll(); draw(true); toast(b.dataset.op === "pause" ? "Paused. What is running finishes first" : "Going on"); },
+  async clearQueue() { await api("queue", {op: "clear"}); await poll(); draw(true); },
+  async firstJob(b) { await api("queue", {op: "first", job: b.dataset.id}); await poll(); draw(true); toast("It's next"); },
+  async retryJob(b) { await api("queue", {op: "retry", job: b.dataset.id}); await poll(); draw(true); toast("Added to the queue again"); }
+});
+Object.assign(pages, {workflow: workflowPage, voices: voicesPage, phone: phonePage});
+document.addEventListener("change", async e => {
+  const t = e.target;
+  try {
+    if (t.dataset.flow) { S.settings = (await api("settings", {values: {[t.dataset.flow]: t.value}})).settings; t.blur(); await load.workflow(); toast("Saved"); }
+    if (t.id === "flowFilm") { S.flowPid = t.value; t.blur(); await load.workflow(); }
+    if (t.dataset.now) S.settings = (await api("settings", {values: {[t.dataset.now]: t.checked}})).settings;
+    if (t.dataset.say) S.say[t.dataset.say] = t.dataset.say === "speed" ? +t.value : t.value;
+  } catch (x) { toast(x.message, 1); }
+});
+document.addEventListener("input", e => {
+  if (e.target.dataset.say === "text") S.say.text = e.target.value;
+  if (e.target.id === "helpFind") { const w = e.target.value.toLowerCase().split(/\s+/).filter(Boolean); $$("[data-help]").forEach(d => { d.hidden = !w.every(x => d.textContent.toLowerCase().includes(x)); }); }
+});
+
 // ---- drawing and polling ----------------------------------------------------------------------------------------
 function draw(force) {
   if (!S.state || !S.choices || dlg.open) return;
   const run = S.state.jobs.find(j => j.status === "running"), side = $("#sideJob");
   side.hidden = !run;
   if (run) side.innerHTML = `<b>${esc(run.title)}</b>${bar(run)}${esc(run.note)}${pace(run) ? `<span class="pace">${pace(run)}</span>` : ""}`;
-  $("#ver").textContent = "Version " + S.state.version;
+  const u = S.state.update || {}, ver = $("#ver"); ver.innerHTML = `<span>Version ${esc(S.state.version)}</span><button class="${u.newer ? "acc" : "ghost"} sm" data-do="${u.newer ? "askUpdate" : "checkUpdate"}">${u.newer ? "Update" : "Check for updates"}</button>`;
   $$("#nav button").forEach(b => { const on = b.dataset.go === (S.page === "project" ? "projects" : S.page); b.classList.toggle("on", on); on ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"); });
   const a = document.activeElement, typing = main.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && a.type !== "checkbox";
-  const form = S.page === "new" || S.page === "settings" || (S.page === "project" && /story|options/.test(S.tab));
+  const form = S.page === "new" || S.page === "settings" || S.page === "voices" || (S.page === "project" && /story|options/.test(S.tab));
   const video = $("video.film", main);
-  if (!force && (typing || (form && main.innerHTML && S.shown === S.page + S.tab) || (video && !video.paused))) return;
+  if (!force && (typing || (form && main.innerHTML && S.shown === S.page + S.tab) || (video && !video.paused) || $$("video,audio", main).some(x => !x.paused))) return;
   const html = pages[S.page]();
-  if (html === S.html && S.shown === S.page + S.tab) return;
+  if (html === S.html && S.shown === S.page + S.tab) return wires();
   const fresh = S.shown !== S.page + S.tab, top = main.scrollTop, focus = a && a.dataset && a.dataset.do ? `[data-do="${a.dataset.do}"]${a.dataset.id ? `[data-id="${a.dataset.id}"]` : ""}` : "";
   main.innerHTML = S.html = html; S.html = html; S.shown = S.page + S.tab; main.scrollTop = fresh ? 0 : top;
+  wires();
   if (focus && !fresh) $(focus, main)?.focus({preventScroll: true});
 }
-function go(page) { if (S.page === "new") keepDraft(); S.page = page; S.shown = ""; if (page === "setup") load.setup(); if (page === "find") (S.find.site === "ideas" ? load.ideas() : load.shelf()).catch(() => 0); if (page === "settings") load.settings(); location.hash = page; draw(true); poll(); }
+function go(page) { if (S.page === "new") keepDraft(); S.page = page; S.shown = ""; if (page === "setup") load.setup(); if (page === "find") (S.find.site === "ideas" ? load.ideas() : load.shelf()).catch(() => 0); if (page === "settings") { load.settings(); load.update().catch(() => 0); } if (page === "phone" || page === "settings") load.phone().catch(() => 0); if (page === "workflow") { if (S.flow) S.flow.checked = null; S.flowPid ||= (S.state.projects.find(p => p.stage !== "done") || {}).id || ""; load.workflow().catch(e => toast(e.message, 1)); } location.hash = page; draw(true); poll(); }
 function open(id, tab = "scenes") { S.pid = id; S.view = null; S.prompts = null; S.sel = ""; S.tab = tab; S.page = "project"; S.shown = ""; location.hash = "project/" + id; draw(true); poll(); }
 const load = {
+  async workflow() { const old = S.flow && S.flow.checked, id = S.flowPid; const r = await api("workflow", {id}).catch(e => { if (id) { S.flowPid = ""; return api("workflow"); } throw e; }); S.flow = {...r, checked: old || null}; if (S.page === "workflow") draw(); },
+  async voices() { S.speeches = await api("speeches"); if (S.page === "voices") draw(true); },
+  async phone() { if (REMOTE) return; S.share = (await api("share")).share; if (S.page === "phone") draw(); else if (S.page === "settings") draw(true); },
+  async update() { S.upd = (await api("update")).update; if (S.page === "settings") draw(true); },
+  async samples() { S.samples = (await api("samples")).samples; if (S.page === "find" || S.page === "dash") draw(true); },
   async ideas() { const r = await api("ideas"); if (S.find.site === "ideas") { S.find.rows = r.ideas; if (!S.find.words) S.find.words = r.words; } if (S.page === "find") draw(true); },
   async shelf() { const r = await api("stories"); S.shelf = r.stories; S.shelfJob = r.job; if (S.page === "find") draw(true); },
   async setup() { S.setup = await api("setup"); if (S.page === "setup") draw(true); },
@@ -551,9 +728,12 @@ async function poll() {
     if (S.page === "setup" && wasInstalling !== inst) { S.parts = null; load.setup(); }
     else if (S.page === "setup" && inst && ticks % 6 === 0) await load.setup();
     wasInstalling = inst;
+    if (S.page === "workflow" && ticks % 2 === 0) await load.workflow();
+    if (S.page === "phone") await load.phone();
+    if (S.updating) { if (S.state.version === S.updating) return location.reload(); updateWindow(); }
     draw();
-  } catch (e) { if (S.page === "project" && /can't be found/.test(e.message)) go("projects"); else toast(e.message, 1); }
-  polling = false; timer = setTimeout(poll, document.hidden ? 6000 : S.state && S.state.jobs.some(live) ? 1500 : 4000);
+  } catch (e) { if (S.updating) { if (S.state) S.state.update = {...S.state.update, progress: 1, note: "The new version is being installed"}; updateWindow(); } else if (S.page === "project" && /can't be found/.test(e.message)) go("projects"); else toast(e.message, 1); }
+  polling = false; timer = setTimeout(poll, document.hidden ? 6000 : S.updating ? 1000 : S.state && S.state.jobs.some(live) ? 1500 : 4000);
 }
 
 // ---- events -----------------------------------------------------------------------------------------------------

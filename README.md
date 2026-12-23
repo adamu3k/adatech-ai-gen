@@ -2,6 +2,8 @@
 
 Write one paragraph. The app writes the script, draws the pictures, turns them into clips with speech and sound, and puts the film together. It runs on your own computer: Windows, Linux, a Mac with an M chip, or a server. Your phone can use it too. It works with NVIDIA, AMD and Intel graphics cards, best with 8 GB or more.
 
+![The dashboard, with two films made by the app](docs/home.png)
+
 ![The script, split into scenes and shots](docs/shots.png)
 
 ## Install
@@ -48,12 +50,17 @@ Unzip the file and move the app to Applications. It has no Apple signature, so t
 
 ### Phone
 
-1. On the computer, open **Settings** and turn on **Use it from your phone or another computer**.
-2. Android: install the APK and type the address, then the key. iPhone: scan the code with the camera, then choose **Share** and **Add to Home Screen**.
+1. On the computer, press **Phone** on the left and turn on phone access. On Windows, also press **Let phones through** and choose Yes, or Windows blocks the phone.
+2. Connect the phone to the same Wi-Fi and scan the code with its camera. The app opens, already signed in.
+3. To keep it as an app: on Android, install the APK, press **Find my computer** and type the key. On an iPhone, choose **Share** and **Add to Home Screen**.
 
 The phone shows the same app: write stories, check pictures, follow the time left, watch and save films. The computer does the work and must stay on.
 
 ![The app on a phone](docs/phone.png)
+
+### Updates
+
+Press **Check for updates** at the bottom left, or in Settings. If there is a new version, **Update** fetches it from this page's releases, checks its SHA-256, installs it and opens the app again. Movies, settings and engines stay. The app asks GitHub once a day whether there is a new version; you can turn that off in Settings. Two copies can't update themselves: the portable Windows zip, and one that runs from source code. The update button came with 1.3.0, so from an older version you install 1.3.0 once by hand.
 
 ## The engines
 
@@ -92,13 +99,26 @@ The video engine is only for Windows. On Linux, ComfyUI, Fast clips and the Ligh
 The author has run AI video only on that GTX 1050 Ti. If the app misjudges a card, choose how to use it under **Is your card treated wrongly?** in Setup. Server cards have no fan and no screen output: put a fan on them, keep another card or built-in graphics for the screen, and turn on Above 4G Decoding in the BIOS. With two cards, choose one in Setup.
 - Without a suitable card you can still write scripts, bring pictures from Gemini and make films from moving pictures.
 
+## The workflow
+
+![The workflow page](docs/workflow.png)
+
+**Workflow** shows every step as a box: who does it, whether it works, and how far your movie is. Choose another engine for a step there. **Connect everything** puts wrong choices right and installs what is missing; **Check the connections** tries each one.
+
+You can bring your own ComfyUI workflows. In ComfyUI choose **Workflow**, **Export (API)**, and add the file. The app finds the places for the prompt, picture, size and seed and connects them. You can also save the built-in workflows as files.
+
 ## Stories
 
 - **Write mine:** type a title or a rough idea, choose the feeling and the ending, and the AI writes the whole story.
 - **Ready stories:** six samples, and a button that brings in more from African Storybook. Those may be adapted, also for money, if you name the writer; the app shows who that is.
+- **Example films:** short films made with this app. Open one to see its script, pictures and clips.
 - **New ideas, Old tales, Wikipedia:** five invented stories, or a search. Only the words you type are sent to the site you search.
 
 ![Ready stories](docs/stories.png)
+
+A Word or text document can become a story too: press **Open a document**. **Voices** reads any text or document aloud and saves the recording.
+
+**Queue** can pause, move a job to the front and repeat one that failed.
 
 **Learn** has the steps, common questions and a guided tour.
 

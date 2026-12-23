@@ -1,4 +1,6 @@
 """Finding a story: ideas from the AI director, encyclopedia articles, and old tales that are free to use."""
+import html
+import io
 import json
 import random
 import re
@@ -6,6 +8,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 from . import llm
@@ -81,6 +84,31 @@ LIST = f"https://api.github.com/repos/global-asp/asp-source/contents/en?ref={BOO
 _shelf = threading.RLock()
 STORY = {"type": "object", "properties": {"title": {"type": "string"}, "story": {"type": "string"}}, "required": ["title", "story"]}
 SIZES = {"short": "90 to 140", "medium": "180 to 260", "long": "350 to 480"}
+
+
+def document(name, data):
+    """The words of a text or Word file."""
+    ext = name.lower().rsplit(".", 1)[-1]
+    if ext == "docx":
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                if z.getinfo("word/document.xml").file_size > 30 * 2**20:
+                    raise StudioError("That document is too long.")
+                x = z.read("word/document.xml").decode("utf-8", "replace")
+        except (KeyError, zipfile.BadZipFile):
+            raise StudioError("That Word file can't be read. Save it again as .docx, or as plain text.") from None
+        x = re.sub(r"<w:tab/>", " ", re.sub(r"<w:br[^>]*/>|</w:p>", "\n", x))
+        text = html.unescape(re.sub(r"<[^>]+>", "", x))
+    elif ext in ("txt", "md", "srt", "fountain"):
+        text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", "replace")
+        if ext == "srt":
+            text = re.sub(r"(?m)^\d+\s*$|^\d\d:\d\d:.*$", "", text)
+    else:
+        raise StudioError("Choose a Word file (.docx) or a text file (.txt).")
+    text = re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+", " ", text.replace("\r\n", "\n"))).strip()
+    if not text:
+        raise StudioError("There are no words in that file.")
+    return {"title": re.sub(r"[_-]+", " ", name.rsplit(".", 1)[0]).strip()[:120], "text": text[:20000], "cut": len(text) > 20000}
 
 
 def _saved():

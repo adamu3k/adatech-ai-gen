@@ -1,6 +1,7 @@
 package adatech;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -34,6 +35,20 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.Socket;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /** The app's own pages, served by the user's computer. This side only asks for the computer's address. */
 public class Main extends Activity {
@@ -43,6 +58,7 @@ public class Main extends Activity {
     private View connect, film;
     private EditText address;
     private TextView note;
+    private Button find;
     private String home = "";
     private boolean failed;
     private ValueCallback<Uri[]> waiting;
@@ -64,6 +80,7 @@ public class Main extends Activity {
         web.setBackgroundColor(Color.parseColor("#0c0e15"));
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
+        s.setUserAgentString(s.getUserAgentString() + " AdatechApp/" + version());
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
@@ -92,7 +109,13 @@ public class Main extends Activity {
         icon.setImageResource(getResources().getIdentifier("icon", "mipmap", getPackageName()));
         box.addView(icon, new LinearLayout.LayoutParams(dp(84), dp(84)));
         box.addView(text("Adatech AI Gen", 24, "#e9ebf3", true));
-        box.addView(text("On your computer, open Adatech AI Gen, go to Settings and turn on phone access. Then type the address shown there.", 15, "#949ab1", false));
+        box.addView(text("1. On your computer, open Adatech AI Gen, press Phone on the left and turn it on.\n2. Connect this phone to the same Wi-Fi.\n3. Press the button below.", 15, "#949ab1", false));
+        find = button("Find my computer", "#7c5cff");
+        find.setOnClickListener(v -> find());
+        LinearLayout.LayoutParams top = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        top.topMargin = dp(20);
+        box.addView(find, top);
+        box.addView(text("Or type the address shown there", 14, "#949ab1", false));
         address = new EditText(this);
         address.setHint("192.168.1.20:8791");
         address.setSingleLine(true);
@@ -104,14 +127,9 @@ public class Main extends Activity {
         address.setBackground(shape("#0f121b", "#262c3e"));
         address.setOnEditorActionListener((v, a, e) -> { connect(); return true; });
         LinearLayout.LayoutParams wide = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        wide.topMargin = dp(18);
+        wide.topMargin = dp(8);
         box.addView(address, wide);
-        Button go = new Button(this);
-        go.setText("Connect");
-        go.setAllCaps(false);
-        go.setTextSize(16);
-        go.setTextColor(Color.WHITE);
-        go.setBackground(shape("#7c5cff", "#7c5cff"));
+        Button go = button("Connect", "#1b2030");
         go.setOnClickListener(v -> connect());
         LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(wide);
         under.topMargin = dp(12);
@@ -119,7 +137,74 @@ public class Main extends Activity {
         note = text("", 14, "#ff6b60", false);
         note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         box.addView(note);
-        return box;
+        android.widget.ScrollView all = new android.widget.ScrollView(this);         // small phones, or the keyboard is open
+        all.setFillViewport(true);
+        all.setBackgroundColor(Color.parseColor("#0c0e15"));
+        all.addView(box);
+        return all;
+    }
+
+    private Button button(String t, String fill) {
+        Button b = new Button(this);
+        b.setText(t);
+        b.setAllCaps(false);
+        b.setTextSize(16);
+        b.setTextColor(Color.WHITE);
+        b.setBackground(shape(fill, "#7c5cff"));
+        return b;
+    }
+
+    private String version() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (PackageManager.NameNotFoundException e) { return "0"; }
+    }
+
+    /** Asks every address on the phone's own network whether the app is there. Nothing leaves that network. */
+    private void find() {
+        find.setEnabled(false);
+        find.setText("Looking…");
+        note.setText("");
+        new Thread(() -> {
+            java.util.Set<String> near = new java.util.LinkedHashSet<>();
+            try {
+                for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces()))
+                    if (n.isUp() && !n.isLoopback())
+                        for (InetAddress a : Collections.list(n.getInetAddresses()))
+                            if (a instanceof Inet4Address && a.isSiteLocalAddress()) {
+                                String s = a.getHostAddress(), base = s.substring(0, s.lastIndexOf('.') + 1);
+                                for (int i = 1; i < 255; i++) near.add(base + i);
+                                near.remove(s);
+                            }
+            } catch (java.net.SocketException e) { /* no network: nothing is found */ }
+            List<String> found = Collections.synchronizedList(new ArrayList<>());
+            ExecutorService many = Executors.newFixedThreadPool(48);
+            for (String host : near) many.execute(() -> { if (answers(host)) found.add(host); });
+            many.shutdown();
+            try { many.awaitTermination(25, TimeUnit.SECONDS); } catch (InterruptedException e) { /* show what was found */ }
+            runOnUiThread(() -> {
+                find.setEnabled(true);
+                find.setText("Find my computer");
+                if (found.isEmpty()) note.setText(near.isEmpty() ? "Connect this phone to Wi-Fi first." : "No computer was found. Turn on phone access there. On Windows, also press Let phones through on the Phone page. Then try again.");
+                else if (found.size() == 1) { address.setText(found.get(0) + ":8791"); connect(); }
+                else new AlertDialog.Builder(this).setTitle("Which computer?").setItems(found.toArray(new String[0]), (d, i) -> { address.setText(found.get(i) + ":8791"); connect(); }).show();
+            });
+        }).start();
+    }
+
+    private static boolean answers(String host) {
+        try (Socket s = new Socket()) { s.connect(new InetSocketAddress(host, 8791), 700); }
+        catch (java.io.IOException e) { return false; }
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("http://" + host + ":8791/login.html").openConnection();
+            c.setConnectTimeout(2000);
+            c.setReadTimeout(4000);
+            byte[] b = new byte[4096];
+            int n = 0, r;
+            try (InputStream in = c.getInputStream()) { while (n < b.length && (r = in.read(b, n, b.length - n)) > 0) n += r; }
+            return new String(b, 0, n, "UTF-8").contains("Adatech AI Gen");
+        } catch (java.io.IOException e) { return false; }
+        finally { if (c != null) c.disconnect(); }
     }
 
     private TextView text(String t, int size, String color, boolean bold) {

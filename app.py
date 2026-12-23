@@ -5,14 +5,13 @@ import os
 import signal
 import sys
 import threading
-import time
 import webbrowser
 
 for _n in ("stdout", "stderr"):             # a windowed .exe has no console to write to
     if getattr(sys, _n) is None:
         setattr(sys, _n, io.StringIO())
 
-from studio import APP_NAME, __version__, config, media, server, services      # noqa: E402
+from studio import APP_NAME, __version__, config, media, server, services, update      # noqa: E402
 
 
 def already_open():
@@ -58,6 +57,8 @@ def main():
     server.ANYWHERE = a.allow_internet
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))       # a server being stopped: close the engines too
     services.sweep()
+    update.tidy()
+    update.watch()
     media.get_tools(lambda t: print(t, flush=True))
     srv, url = server.start(a.port)
     if a.server or a.new_key:
@@ -81,13 +82,14 @@ def main():
                 print("Using the web browser:", e)
         if not a.no_open:
             webbrowser.open(url)
-        while True:
-            time.sleep(1)
+        while not server.QUIT.wait(1):
+            pass
     except KeyboardInterrupt:
         pass
     finally:
         server.stop(srv)
         (config.data_dir() / "running.json").unlink(missing_ok=True)
+        update.finish()
 
 
 if __name__ == "__main__":

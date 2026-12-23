@@ -47,8 +47,36 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Parameters: "{code:Options}"; Description: "Open {#AppName}"; Flags: nowait postinstall skipifsilent
+; the Update button installs silently and wants the app back
+Filename: "{app}\{#AppExe}"; Parameters: "{param:ARGS|}"; Flags: nowait; Check: Relaunch
 
 [Code]
+function OpenProcess(Access: Cardinal; Inherit: BOOL; Id: Cardinal): THandle; external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(H: THandle; Ms: Cardinal): Cardinal; external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(H: THandle): BOOL; external 'CloseHandle@kernel32.dll stdcall';
+
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+{ An update: wait until the running app has closed }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Id: Integer;
+  H: THandle;
+begin
+  Result := '';
+  Id := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
+  if Id > 0 then begin
+    H := OpenProcess($100000, False, Id);
+    if H <> 0 then begin
+      WaitForSingleObject(H, 60000);
+      CloseHandle(H);
+    end;
+  end;
+end;
+
 var
   Page: TWizardPage;
   Engines, Accept: TNewCheckBox;

@@ -83,11 +83,15 @@ def follow(text, steps):
     return (0.1 + 0.75 * done[-1] / steps if done else None), f"Step {(done[-1] if done else 0) + 1 if not done or done[-1] < steps else steps} of {steps}"
 
 
-def _run(args, out, ctx, steps):
+class NoRoom(StudioError):
+    """The card ran out of memory."""
+
+
+def _run(args, out, ctx, steps, tile=(256, 256)):
     from .. import services
     log = services._fresh_log("vulkan")
     card = _card()
-    cmd = [exe(), *args, "--cfg-scale", "1", *(["--backend", card] if card else []), "--offload-to-cpu", "--vae-tiling", "-o", out]
+    cmd = [exe(), *args, "--cfg-scale", "1", *(["--backend", card] if card else []), "--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "{}x{}".format(*tile), "-o", out]
     p = services._spawn(cmd, exe().parent, _libs(), log, stdin=-3)
     try:
         while p.poll() is None:
@@ -102,17 +106,20 @@ def _run(args, out, ctx, steps):
         services._kill(p)
     if p.returncode or not Path(out).is_file():
         text = services.tail(log, 40)
-        if re.search(r"memory|DeviceLost|allocat", text, re.I):
-            raise StudioError("The graphics card ran out of memory. Close other programs, or choose Draft.")
+        if re.search(r"memory|DeviceLost|allocat|vae decode compute failed", text, re.I):
+            raise NoRoom("The graphics card ran out of memory. Close other programs, or choose Draft.")
         raise StudioError("The Vulkan engine stopped. " + services.tail(log, 2)[-400:])
 
 
 def image(ctx, prompt, refs, w, h, seed, out):
     tmp = Path(out).with_suffix(".vk.png")
+    args = ["--diffusion-model", model("flux-2-klein-4b-Q4_0.gguf"), "--llm", model("Qwen3-4B-Q4_K_M.gguf"), "--vae", model("flux2-vae.safetensors"),
+            "-p", prompt, "-W", w, "-H", h, "-s", seed, "--steps", 4, "--sampling-method", "euler", *(x for r in refs[:3] for x in ("-r", r))]
     try:
-        _run(["--diffusion-model", model("flux-2-klein-4b-Q4_0.gguf"), "--llm", model("Qwen3-4B-Q4_K_M.gguf"), "--vae", model("flux2-vae.safetensors"),
-              "-p", prompt, "-W", w, "-H", h, "-s", seed, "--steps", 4, "--sampling-method", "euler",
-              *(x for r in refs[:3] for x in ("-r", r))], tmp, ctx, 4)
+        try:                                # each tile gets colours of its own, so small tiles leave patches on faces
+            _run(args, tmp, ctx, 4, (min(w, 512), min(h, 512)))
+        except NoRoom:
+            _run(args, tmp, ctx, 4)
         tmp.replace(out)
     finally:
         tmp.unlink(missing_ok=True)

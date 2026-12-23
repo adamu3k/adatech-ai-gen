@@ -8,7 +8,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .config import StudioError, projects_dir, slug, write_json
+from .config import WEB, StudioError, projects_dir, slug, write_json
 
 ID = re.compile(r"[a-z0-9-]{3,80}")
 _locks, _guard = {}, threading.Lock()
@@ -140,6 +140,31 @@ def listing():
                          "clips": sum(bool(s.get("clip")) for _, s in all_shots), "films": len(p["films"]),
                          "thumb": thumb, "aspect": p["options"]["aspect"], "autopilot": p["autopilot"]})
     return sorted(rows, key=lambda r: -r["updated"])
+
+
+def samples():
+    """Films made with this app that come with it, for looking around before anything is installed."""
+    out = []
+    for f in sorted((WEB / "samples").glob("*/project.json")):
+        p = json.loads(f.read_text(encoding="utf-8"))
+        rows = [s for _, s in shots(p)]
+        out.append({"id": f.parent.name, "title": p["title"], "logline": p["logline"], "story": p["story"], "made": p.get("sample_made", ""), "seconds": p["films"][0]["seconds"],
+                    "film": f"samples/{f.parent.name}/{p['films'][0]['file']}", "pictures": [f"samples/{f.parent.name}/{s['image']}" for s in rows]})
+    return out
+
+
+def open_sample(sid):
+    """Copy a sample into the user's movies, so every step can be seen and changed."""
+    src = next((d for d in (WEB / "samples").iterdir() if d.name == sid and (d / "project.json").is_file()), None) if (WEB / "samples").is_dir() else None
+    if not src:
+        raise StudioError("That example isn't here.")
+    p = json.loads((src / "project.json").read_text(encoding="utf-8"))
+    p["id"] = f"{slug(p['title'])}-{new_id()[:5]}"
+    p.update(created=time.time(), autopilot=False, stage="done", notice="")
+    shutil.copytree(src, folder(p["id"]))
+    ensure_dirs(p["id"])
+    save(p)
+    return p["id"]
 
 
 def delete(pid):

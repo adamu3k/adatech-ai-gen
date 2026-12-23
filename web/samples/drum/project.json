@@ -1,0 +1,210 @@
+{
+ "id": "drum",
+ "title": "The Drum by the River",
+ "user_title": true,
+ "story": "Long ago in a village by a wide river, a drum sounded each night, and by morning one fisherman was missing. King Adewale forbade everyone to go near the water, and the village began to starve.\n\nA girl named Morenike, whose father was the last man taken, followed the sound. On the far bank she found no spirit, only the king's brother and a camp where the missing men were digging for gold in chains.\n\nShe could not fight them, so she stole the drum. The next night she beat it from the palace roof until every villager came out with a torch.\n\nThe king saw his brother's boats on the bright water and could no longer pretend. The men came home, the brother was sent away, and from that day the drum was played only when somebody was found.",
+ "created": 1798015805.2349799,
+ "options": {
+  "aspect": "16:9",
+  "quality": "draft",
+  "minutes": 0.5,
+  "style": "epic",
+  "style_text": "",
+  "language": "English",
+  "accent": "Nigerian English",
+  "sound": "model",
+  "same_voices": false,
+  "narration": false,
+  "narrator_voice": "bm_george",
+  "subtitles": true,
+  "music": "",
+  "music_volume": 14,
+  "title_card": true,
+  "export": "720p",
+  "approve_script": false,
+  "approve_images": false,
+  "budget": 0,
+  "pictures": "all",
+  "drawn_by": "auto"
+ },
+ "logline": "A drum sounds each night, and one brave girl follows it.",
+ "characters": [
+  {
+   "id": "7abc78dc",
+   "name": "Morenike",
+   "gender": "female",
+   "role": "lead",
+   "look": "A brave Yoruba girl of 19 with short natural hair, dark skin and bright eyes.",
+   "clothes": "an indigo wrapper dress and coral beads",
+   "tag": "the girl in the indigo wrapper",
+   "voice": "young and brave",
+   "voice_id": "bf_emma",
+   "voice_file": "",
+   "image": "cast/7abc78dc-16815053.webp",
+   "seed": 1699075486
+  }
+ ],
+ "locations": [
+  {
+   "id": "c9bc3be0",
+   "name": "River",
+   "description": "A wide African river at night under a full moon, tall grass, mist over the water.",
+   "image": "images/85bcf450-16880321.webp"
+  },
+  {
+   "id": "e80efd73",
+   "name": "Village",
+   "description": "An old Yoruba village with clay houses, thatched roofs and orange torchlight.",
+   "image": "images/75d04220-17342311.webp"
+  }
+ ],
+ "scenes": [
+  {
+   "id": "af14e6bc",
+   "title": "The sound",
+   "location": "c9bc3be0",
+   "time": "night",
+   "mood": "mysterious",
+   "summary": "She follows the drum.",
+   "characters": [
+    "7abc78dc"
+   ],
+   "shots": [
+    {
+     "id": "85bcf450",
+     "framing": "wide shot",
+     "camera": "slow push in",
+     "characters": [],
+     "picture": "A wide misty African river under a full moon, a small wooden canoe at the bank.",
+     "action": "Mist drifts over the water and moonlight glitters.",
+     "lines": [],
+     "narration": "",
+     "sound": "",
+     "image_prompt": "",
+     "video_prompt": "",
+     "image": "images/85bcf450-16880321.webp",
+     "clip": "clips/85bcf450-1798018442.mp4",
+     "clip_kind": "ai",
+     "animate": true,
+     "seed": 1590681588,
+     "seconds": 5.0,
+     "clip_seconds": 5.06,
+     "mute": true
+    },
+    {
+     "id": "a63ff168",
+     "framing": "medium shot",
+     "camera": "static",
+     "characters": [
+      "7abc78dc"
+     ],
+     "picture": "Morenike stands in tall grass at the river bank, moonlight on her face, listening.",
+     "action": "She turns her head slowly towards the sound.",
+     "lines": [
+      {
+       "speaker": "7abc78dc",
+       "text": "I am not afraid of a drum.",
+       "emotion": "brave"
+      }
+     ],
+     "narration": "",
+     "sound": "",
+     "image_prompt": "",
+     "video_prompt": "",
+     "image": "images/a63ff168-17084741.webp",
+     "clip": "clips/a63ff168-1798018685.mp4",
+     "clip_kind": "ai",
+     "animate": true,
+     "seed": 1430069134,
+     "seconds": 4.5,
+     "clip_seconds": 4.56,
+     "mute": true
+    }
+   ]
+  },
+  {
+   "id": "77b773a1",
+   "title": "The village wakes",
+   "location": "e80efd73",
+   "time": "night",
+   "mood": "epic",
+   "summary": "She wakes the village.",
+   "characters": [
+    "7abc78dc"
+   ],
+   "shots": [
+    {
+     "id": "3fd90733",
+     "framing": "medium shot",
+     "camera": "slow push in",
+     "characters": [
+      "7abc78dc"
+     ],
+     "picture": "Morenike holds a carved wooden drum in front of clay houses, orange torchlight on her face.",
+     "action": "She beats the drum with one hand, torchlight flickers.",
+     "lines": [
+      {
+       "speaker": "7abc78dc",
+       "text": "Wake up! Follow me, and bring your fathers home!",
+       "emotion": "loud"
+      }
+     ],
+     "narration": "",
+     "sound": "",
+     "image_prompt": "",
+     "video_prompt": "",
+     "image": "images/3fd90733-17242166.webp",
+     "clip": "clips/3fd90733-1798018903.mp4",
+     "clip_kind": "ai",
+     "animate": true,
+     "seed": 613532094,
+     "seconds": 5.0,
+     "clip_seconds": 5.06,
+     "mute": true
+    },
+    {
+     "id": "75d04220",
+     "framing": "wide shot",
+     "camera": "static",
+     "characters": [],
+     "picture": "Many villagers with burning torches walk between clay houses with thatched roofs at night.",
+     "action": "The crowd walks forward and the torches flicker.",
+     "lines": [],
+     "narration": "",
+     "sound": "",
+     "image_prompt": "",
+     "video_prompt": "",
+     "image": "images/75d04220-17342311.webp",
+     "clip": "clips/75d04220-1798019145.mp4",
+     "clip_kind": "ai",
+     "animate": true,
+     "seed": 1702994036,
+     "seconds": 5.0,
+     "clip_seconds": 5.06,
+     "mute": true
+    }
+   ]
+  }
+ ],
+ "stage": "done",
+ "autopilot": false,
+ "script_ok": false,
+ "images_ok": false,
+ "films": [
+  {
+   "file": "film/film.mp4",
+   "srt": "film/film.srt",
+   "seconds": 22.7,
+   "part": 0,
+   "made": 1798019454.944509,
+   "shots": 4,
+   "stills": 0,
+   "skipped": 0
+  }
+ ],
+ "notice": "",
+ "updated": 1798019454.9615219,
+ "failed": {},
+ "clip_work": 941,
+ "sample_made": "Made with this app on a GTX 1050 Ti with 4 GB, in Draft quality. The voices were added afterwards."
+}

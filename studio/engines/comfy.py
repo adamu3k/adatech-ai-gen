@@ -199,6 +199,21 @@ def custom(path, values):
     return fill(g)
 
 
+def sample(kind):
+    """The workflow that would run, with stand-in values: to check it, or to save it as a file."""
+    s, text = settings(), {"PROMPT": "%PROMPT%", "IMAGE": "%IMAGE%", "WIDTH": 640, "HEIGHT": 384, "SECONDS": 3, "FRAMES": 73, "SEED": 1}
+    if kind in ("image", "video") and s[f"comfy_{kind}_model"] == "custom":
+        return custom(s[f"comfy_{kind}_workflow"], text)
+    if kind == "image":
+        kind = s["comfy_image_model"]
+    makers = {"klein": lambda: klein("%PROMPT%", [], 1344, 768, 1), "zimage": lambda: zimage("%PROMPT%", 1344, 768, 1), "ltx": lambda: ltx("%PROMPT%", "%IMAGE%", 896, 512, 4, 1),
+              "fasth3": lambda: fasth3("%PROMPT%", "%IMAGE%", 832, 480, 4, 1), "h3": lambda: h3("%PROMPT%", "%IMAGE%", 832, 480, 4, 1)}
+    kind = "h3" if kind == "video" else kind
+    if kind not in makers:
+        raise StudioError("Unknown workflow.")
+    return makers[kind]()
+
+
 def missing(graph):
     """What this ComfyUI lacks, in words, before a long job fails halfway."""
     for kind in dict.fromkeys(n["class_type"] for n in graph.values()):

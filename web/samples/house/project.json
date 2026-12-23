@@ -1,0 +1,263 @@
+{
+ "id": "house",
+ "title": "The House on Palm Street",
+ "user_title": true,
+ "story": "Emeka loses his job at the bank and tells his girlfriend Linda the truth the same night. She laughs, packs her bags and moves in with Chief Bassey, a rich man who promises her a life without worry.\n\nThe house Chief gives her on Palm Street is beautiful. Linda posts it everywhere. What she doesn't know is that Chief only rents it, and he is six months behind.\n\nEmeka's late grandmother left him an envelope he never had the courage to open. Inside is the deed to a house on Palm Street.\n\nWhen the landlord arrives to throw out the tenants, Linda opens the door and finds Emeka holding the keys. Chief quietly walks to his car. Emeka gives her one week to leave, and offers the empty rooms to the workers who lost their jobs with him.",
+ "created": 1798015803.6175895,
+ "options": {
+  "aspect": "16:9",
+  "quality": "draft",
+  "minutes": 0.5,
+  "style": "nollywood",
+  "style_text": "",
+  "language": "English",
+  "accent": "Nigerian English",
+  "sound": "model",
+  "same_voices": false,
+  "narration": false,
+  "narrator_voice": "bm_george",
+  "subtitles": true,
+  "music": "",
+  "music_volume": 14,
+  "title_card": true,
+  "export": "720p",
+  "approve_script": false,
+  "approve_images": false,
+  "budget": 0,
+  "pictures": "all",
+  "drawn_by": "auto"
+ },
+ "logline": "She left him for a rich chief. Then she learned whose house she lives in.",
+ "characters": [
+  {
+   "id": "c559e675",
+   "name": "Emeka",
+   "gender": "male",
+   "role": "lead",
+   "look": "A tall Nigerian man of 35 with short black hair, a neat short beard and calm brown eyes.",
+   "clothes": "a plain sky blue shirt",
+   "tag": "the man in the sky blue shirt",
+   "voice": "deep and calm",
+   "voice_id": "bm_george",
+   "voice_file": "",
+   "image": "cast/c559e675-15893511.webp",
+   "seed": 865727498
+  },
+  {
+   "id": "3b56bff7",
+   "name": "Linda",
+   "gender": "female",
+   "role": "girlfriend",
+   "look": "A Nigerian woman of 28 with long black braids, round face and gold earrings.",
+   "clothes": "an elegant red dress",
+   "tag": "the woman in the red dress",
+   "voice": "sharp",
+   "voice_id": "bf_emma",
+   "voice_file": "",
+   "image": "cast/3b56bff7-15996166.webp",
+   "seed": 2129226736
+  }
+ ],
+ "locations": [
+  {
+   "id": "f13d186a",
+   "name": "Small flat",
+   "description": "A modest Lagos living room with cream walls, a brown sofa and warm evening light from a window.",
+   "image": ""
+  },
+  {
+   "id": "74ba07fe",
+   "name": "Mansion",
+   "description": "The front of a large white modern house with palm trees, a wide wooden door and bright morning sun.",
+   "image": "images/af58ebad-16349900.webp"
+  }
+ ],
+ "scenes": [
+  {
+   "id": "7945cde4",
+   "title": "She leaves",
+   "location": "f13d186a",
+   "time": "evening",
+   "mood": "tense",
+   "summary": "Emeka tells the truth and Linda leaves.",
+   "characters": [
+    "c559e675",
+    "3b56bff7"
+   ],
+   "shots": [
+    {
+     "id": "e4d95179",
+     "framing": "medium shot",
+     "camera": "slow push in",
+     "characters": [
+      "c559e675"
+     ],
+     "picture": "Emeka sits on the brown sofa, looking up with worried eyes.",
+     "action": "He looks up slowly and breathes out.",
+     "lines": [
+      {
+       "speaker": "c559e675",
+       "text": "Linda, I lost my job today.",
+       "emotion": "quiet"
+      }
+     ],
+     "narration": "",
+     "sound": "",
+     "image_prompt": "",
+     "video_prompt": "",
+     "image": "images/e4d95179-16145001.webp",
+     "clip": "clips/e4d95179-1798017344.mp4",
+     "clip_kind": "ai",
+     "animate": true,
+     "seed": 790169372,
+     "seconds": 4.0,
+     "clip_seconds": 4.06,
+     "mute": true
+    },
+    {
+     "id": "d6d1f0e4",
+     "framing": "medium shot",
+     "camera": "static",
+     "characters": [
+      "3b56bff7"
+     ],
+     "picture": "Linda stands in the living room with her arms crossed, looking down in anger.",
+     "action": "She shakes her head and turns away.",
+     "lines": [
+      {
+       "speaker": "3b56bff7",
+       "text": "Then I am leaving. Chief will take care of me.",
+       "emotion": "cold"
+      }
+     ],
+     "narration": "",
+     "sound": "",
+     "image_prompt": "",
+     "video_prompt": "",
+     "image": "images/d6d1f0e4-16273240.webp",
+     "clip": "clips/d6d1f0e4-1798017538.mp4",
+     "clip_kind": "ai",
+     "animate": true,
+     "seed": 627968939,
+     "seconds": 5.5,
+     "clip_seconds": 5.56,
+     "mute": true
+    }
+   ]
+  },
+  {
+   "id": "f833034a",
+   "title": "The owner",
+   "location": "74ba07fe",
+   "time": "morning",
+   "mood": "triumphant",
+   "summary": "The house is his.",
+   "characters": [
+    "c559e675",
+    "3b56bff7"
+   ],
+   "shots": [
+    {
+     "id": "af58ebad",
+     "framing": "wide shot",
+     "camera": "slow push in",
+     "characters": [],
+     "picture": "A large white modern house with palm trees in bright morning sun.",
+     "action": "Palm leaves move gently in the wind.",
+     "lines": [],
+     "narration": "",
+     "sound": "",
+     "image_prompt": "",
+     "video_prompt": "",
+     "image": "images/af58ebad-16349900.webp",
+     "clip": "clips/af58ebad-1798017806.mp4",
+     "clip_kind": "ai",
+     "animate": true,
+     "seed": 1125437592,
+     "seconds": 5.0,
+     "clip_seconds": 5.06,
+     "mute": true
+    },
+    {
+     "id": "761f6594",
+     "framing": "close-up",
+     "camera": "static",
+     "characters": [
+      "c559e675"
+     ],
+     "picture": "Close-up of Emeka alone, head and shoulders, standing in front of a dark wooden door, confident, looking at the camera.",
+     "action": "He looks at the camera, lifts his chin slightly and gives a small calm smile.",
+     "lines": [
+      {
+       "speaker": "c559e675",
+       "text": "My grandmother left me this house.",
+       "emotion": "calm"
+      }
+     ],
+     "narration": "",
+     "sound": "",
+     "image_prompt": "",
+     "video_prompt": "",
+     "image": "images/761f6594-20171746.webp",
+     "clip": "clips/761f6594-1798020178.mp4",
+     "clip_kind": "ai",
+     "animate": true,
+     "seed": 1967694360,
+     "seconds": 4.0,
+     "clip_seconds": 4.06,
+     "mute": true
+    },
+    {
+     "id": "88e2b35c",
+     "framing": "close-up",
+     "camera": "slow push in",
+     "characters": [
+      "3b56bff7"
+     ],
+     "picture": "Close-up of Linda in the doorway, shocked, eyes wide, one hand on her mouth.",
+     "action": "Her eyes fill with tears and she slowly lowers her hand.",
+     "lines": [
+      {
+       "speaker": "3b56bff7",
+       "text": "Emeka... this house is yours?",
+       "emotion": "shocked"
+      }
+     ],
+     "narration": "",
+     "sound": "",
+     "image_prompt": "",
+     "video_prompt": "",
+     "image": "images/88e2b35c-16714447.webp",
+     "clip": "clips/88e2b35c-1798018248.mp4",
+     "clip_kind": "ai",
+     "animate": true,
+     "seed": 455082487,
+     "seconds": 4.0,
+     "clip_seconds": 4.06,
+     "mute": true
+    }
+   ]
+  }
+ ],
+ "stage": "done",
+ "autopilot": false,
+ "script_ok": false,
+ "images_ok": false,
+ "films": [
+  {
+   "file": "film/film.mp4",
+   "srt": "film/film.srt",
+   "seconds": 25.8,
+   "part": 0,
+   "made": 1798020477.9762433,
+   "shots": 5,
+   "stills": 0,
+   "skipped": 0
+  }
+ ],
+ "notice": "",
+ "updated": 1798020477.9812558,
+ "failed": {},
+ "clip_work": 1535,
+ "sample_made": "Made with this app on a GTX 1050 Ti with 4 GB, in Draft quality. The voices were added afterwards."
+}
