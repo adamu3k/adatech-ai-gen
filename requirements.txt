@@ -1,3 +1,5 @@
 kokoro-onnx>=0.4.9
 numpy
 pywebview>=5
+segno>=1.6
+zstandard>=0.23; sys_platform == "linux"

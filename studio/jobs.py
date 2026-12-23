@@ -12,18 +12,22 @@ import uuid
 
 from . import director, film, finder, hardware, llm, media, models, services, store, voice
 from .config import Cancelled, StudioError, Unreachable, data_dir, settings, write_json
-from .engines import comfy, freevideo, gemini
+from .engines import comfy, freevideo, gemini, vulkan
 
 ACTIVE = ("queued", "running")
 KINDS = {"bible": "Planning the story", "scene": "Writing scene", "cast": "Drawing cast", "image": "Drawing picture",
          "video": "Making clip", "film": "Making the film", "pack": "Downloading models", "ollama": "Installing the AI director",
          "freevideo": "Installing the video engine", "kokoro": "Installing Kokoro voices", "comfy": "Installing ComfyUI",
-         "ltx": "Installing fast clips (LTX-2.5)", "fasth3": "Installing the light video engine", "ideas": "Thinking of stories"}
-SETUP = ("kokoro", "ollama", "freevideo", "comfy", "ltx", "fasth3", "pack")
+         "ltx": "Installing fast clips (LTX-2.5)", "fasth3": "Installing the light video engine", "ideas": "Thinking of stories", "story": "Writing your story", "vulkan": "Installing the Vulkan engine", "test": "Testing the card"}
+SETUP = ("kokoro", "ollama", "freevideo", "comfy", "ltx", "fasth3", "vulkan", "pack")
 LANES = ("gpu", "cloud", "cpu", "setup")
 # rough seconds of work per second of video on an RTX 3060, until this computer has its own numbers
 GUESS = {"freevideo": {"draft": 45, "balanced": 65, "quality": 110}, "fasth3": {"draft": 35, "balanced": 60, "quality": 110},
-         "ltx": {"draft": 15, "balanced": 25, "quality": 44}, "comfy": {"draft": 45, "balanced": 65, "quality": 110}}
+         "ltx": {"draft": 15, "balanced": 25, "quality": 44}, "comfy": {"draft": 45, "balanced": 65, "quality": 110},
+         "vulkan": {"draft": 14, "balanced": 28, "quality": 75}}
+# and rough seconds for everything else: one picture for each engine, one scene of script, one shot of the finished film
+TAKES = {"image-freevideo": 60, "image-comfy": 25, "image-vulkan": 25, "image-gemini": 15, "image-manual": 0, "bible": 60, "scene": 50, "ideas": 60,
+         "story": 60, "shot-film": 5, "test": 90}
 COMFY = ("comfy", "ltx", "fasth3")          # clip engines that run inside ComfyUI
 
 
@@ -32,9 +36,11 @@ class Ctx:
         self.queue, self.job, self.label = queue, job, job["title"]
         self.ext = dict(job.get("ext") or {})
 
-    def progress(self, fraction, text=""):
+    def progress(self, fraction, text="", left=None):
         if fraction is not None:
             self.job["progress"] = round(max(0.0, min(1.0, fraction)), 3)
+            self.job["left"] = None if left is None else round(left)
+            self.job["seen"] = time.time()
         if text:
             self.job["note"] = text
 
@@ -47,7 +53,9 @@ class Ctx:
         self.queue.save()
 
 
-def image_engine():
+def image_engine(o=None):
+    if o and o.get("drawn_by") == "hand":
+        return "manual"
     want = settings()["image_engine"]
     if want != "auto":
         return want
@@ -55,6 +63,8 @@ def image_engine():
         return "freevideo"
     if services.comfy_installed() and services.klein_ready() or comfy.status().get("running"):
         return "comfy"
+    if services.vulkan_installed():
+        return "vulkan"
     return "gemini" if settings()["gemini_key"] else "manual"
 
 
@@ -74,7 +84,9 @@ def video_engine(o=None):
         return "fasth3"
     if comfy.status().get("running") and (settings()["comfy_video_model"] == "custom" or services.pack_ready("h3")):
         return "comfy"
-    if hardware.report()["level"] in ("full", "comfy"):
+    if services.vulkan_installed():
+        return "vulkan"
+    if hardware.report()["level"] in ("full", "comfy", "vulkan"):
         raise StudioError("The video engine isn't installed yet. Open Setup and install it, then press Autopilot. "
                           "To use moving stills on purpose, choose that in Settings.")
     return "motion"
@@ -127,10 +139,10 @@ class Queue:
                 self.jobs.remove(j)
             write_json(self.file, self.jobs)
 
-    def add(self, kind, pid="", target="", title="", **data):
+    def add(self, kind, pid="", target="", title="", expect=0, **data):
         lane = "cpu" if kind == "film" else "setup" if kind in SETUP else "gpu"
         s = settings()
-        if (kind in ("bible", "scene", "ideas") and s["director"] != "ollama") or (kind in ("cast", "image") and s["image_engine"] == "gemini"):
+        if (kind in ("bible", "scene", "ideas", "story") and s["director"] != "ollama") or (kind in ("cast", "image") and s["image_engine"] == "gemini"):
             lane = "cloud"
         with self.lock:
             for j in self.jobs:
@@ -138,7 +150,7 @@ class Queue:
                     return j
             j = {"id": uuid.uuid4().hex[:10], "kind": kind, "pid": pid, "target": target, "lane": lane, "data": data,
                  "title": title or KINDS[kind], "status": "queued", "progress": 0, "note": "", "error": "", "tries": 0,
-                 "added": time.time(), "started": 0, "ended": 0}
+                 "added": time.time(), "started": 0, "ended": 0, "expect": expect}
             self.jobs.append(j)
             self.save()
             self.wake.notify_all()
@@ -160,7 +172,80 @@ class Queue:
 
     def view(self):
         with self.lock:
-            return [{k: v for k, v in j.items() if k not in ("data", "ext", "stop")} for j in self.jobs[-120:]]
+            rows, ahead, now = [], dict.fromkeys(LANES, 0), time.time()
+            for j in sorted(self.jobs[-120:], key=lambda j: j["status"] != "running"):
+                r = {k: v for k, v in j.items() if k not in ("data", "ext", "stop", "seen", "expect")}
+                if j["status"] in ACTIVE:
+                    r["progress"], r["left"] = self.pace(j, now)
+                    r["wait"] = ahead[j["lane"]] if j["status"] == "queued" else 0
+                    ahead[j["lane"]] += r["left"] or 0
+                rows.append((j["added"], r))
+            return [r for _, r in sorted(rows, key=lambda x: x[0])]
+
+    @staticmethod
+    def pace(j, now):
+        """(how far, seconds left). What the engine says comes first, then its own speed so far, then how long such jobs usually take."""
+        f, expect = j["progress"], j.get("expect") or 0
+        if j["status"] != "running":
+            return 0, round(expect) or None
+        spent, since = now - j["started"], now - (j.get("seen") or now)
+        if j.get("left") is not None:
+            return f, max(1, round(j["left"] - since))
+        if j["lane"] == "setup":
+            return f, None
+        guess = expect - spent
+        if f >= 0.1:
+            pace = max(1.0, (spent - since) / f * (1 - f) - since)
+            guess = pace if not expect or f > 0.5 else 2 * f * pace + (1 - 2 * f) * max(1.0, guess)
+        elif expect:                    # still loading: move with the clock, but never claim to be nearly done
+            f = max(f, min(0.9, spent / expect))
+        return round(f, 3), max(1, round(guess)) if expect or f >= 0.1 else None
+
+    def takes(self, key):
+        """(seconds such a job usually takes, whether that was measured here)"""
+        rows = self.times.get(key)
+        if rows:
+            return sorted(rows)[len(rows) // 2], True
+        g = hardware.report()["gpu"] or {}
+        return TAKES.get(key, 0) * ((g.get("slower") or 1) if key.startswith("image-") and key not in ("image-gemini", "image-manual") else 1), False
+
+    def learn(self, key, secs):
+        with self.lock:
+            rows = self.times.setdefault(key, [])
+            rows.append(round(secs, 1))
+            del rows[:-15]
+            write_json(data_dir() / "timings.json", self.times)
+
+    def forecast(self, p):
+        """The whole film: how far it is and how long the computer still needs. Waiting for the user isn't counted."""
+        o, shots = p["options"], [s for _, s in store.shots(p)]
+        scenes, per = director.plan_size(o)
+        scenes = len(p["scenes"]) or scenes
+        written = sum(bool(sc["shots"]) for sc in p["scenes"])
+        coming = max(0, scenes - written) * per         # shots that aren't written yet
+        follow, drawn = store.followers(p), f"image-{image_engine(o)}"
+        (bible, a), (scene, b), (pic, c), (cut, d) = (self.takes(k) for k in ("bible", "scene", drawn, "shot-film"))
+        rate, e = self.rate(o)
+        people = p["characters"] or [{"image": ""}] * 3
+        need = [s for s in shots if s["id"] not in follow]
+        part = 0.6 if o.get("pictures") == "few" else 1
+        moving = [s for s in shots if s["animate"]]
+        clips = sum(s["seconds"] for s in moving) + coming * 6
+        rows = {"script": (bible + scenes * scene, bible * bool(p["scenes"]) + written * scene),
+                "pictures": ((len(people) + len(need) + coming * part) * pic, (sum(bool(x["image"]) for x in people) + sum(bool(s["image"]) for s in need)) * pic),
+                "clips": (clips * rate, sum(s["seconds"] for s in moving if s["clip"]) * rate),
+                "film": ((len(shots) + coming) * cut, (len(shots) + coming) * cut * (p["stage"] == "done"))}
+        if o.get("budget"):
+            rows["clips"] = (min(rows["clips"][0], o["budget"] * 60), min(rows["clips"][1], o["budget"] * 60))
+        total, done = sum(t for t, _ in rows.values()), sum(x for _, x in rows.values())
+        now = time.time()
+        for j in self.active(p["id"]):
+            if j["status"] == "running":
+                f, left = self.pace(j, now)
+                done += f * (j.get("expect") or 0)
+        left = 0 if p["stage"] == "done" else max(0, total - done)
+        return {"left": round(left), "done": round(min(1.0 if p["stage"] == "done" else 0.99, done / total), 3) if total else 0,
+                "measured": bool(e and (c or not pic or all(s["image"] for s in need))), "parts": {k: round(max(0, t - x)) for k, (t, x) in rows.items()}}
 
     def estimate(self, p):
         """Seconds of work left for this film's clips, from this computer's own speed once it is known."""
@@ -173,7 +258,7 @@ class Queue:
         try:
             engine = video_engine(o)
         except StudioError:
-            engine = "freevideo" if hardware.report()["level"] == "full" else "fasth3"
+            engine = {"full": "freevideo", "vulkan": "vulkan"}.get(hardware.report()["level"], "fasth3")
         if engine == "motion":
             return 0, True
         rows = self.times.get(f"{engine}-{o['quality']}", [])
@@ -202,7 +287,7 @@ class Queue:
 
     # ---- workers -------------------------------------------------------------------------------------------
     def _family(self, j):
-        return {"bible": "director", "scene": "director", "ideas": "director", "cast": "image", "image": "image", "video": "video"}.get(j["kind"], j["kind"])
+        return {"bible": "director", "scene": "director", "ideas": "director", "story": "director", "cast": "image", "image": "image", "test": "image", "video": "video"}.get(j["kind"], j["kind"])
 
     def _next(self, lane):
         rows = [j for j in self.jobs if j["status"] == "queued" and j["lane"] == lane]
@@ -219,20 +304,26 @@ class Queue:
                         return
                     self.wake.wait(5)
                     j = None if self.closing else self._next(lane)
-                j.update(status="running", started=time.time(), error="", progress=0)
+                j.update(status="running", started=time.time(), error="", progress=0, left=None, seen=0)
                 self.save()
             self._do(j, lane)
 
     def _do(self, j, lane):
-        ctx, retry, hard = Ctx(self, j), False, False
+        ctx, retry, hard, resumed = Ctx(self, j), False, False, bool(j.get("ext"))
         try:
             if lane == "gpu":
                 self._make_room(self._family(j))
                 if j["kind"] in ("cast", "image", "video"):
                     self._cool(ctx)
-            if j["kind"] in ("bible", "scene", "ideas") and settings()["director"] == "ollama":
+            if j["kind"] in ("bible", "scene", "ideas", "story") and settings()["director"] == "ollama":
                 services.ensure("ollama", ctx)
             getattr(self, "do_" + j["kind"])(j, ctx)
+            if not resumed:
+                secs = time.time() - j["started"]
+                if j["kind"] in ("bible", "scene", "ideas", "story"):
+                    self.learn(j["kind"], secs)
+                elif j["kind"] in ("cast", "image"):
+                    self.learn(f"image-{image_engine()}", secs)
             j.update(status="done", progress=1)
             self.last_error.pop(j["pid"], None)
         except Cancelled:
@@ -333,14 +424,18 @@ class Queue:
             p["script_ok"] = p["script_ok"] and not j["data"].get("note")
 
     def _draw(self, ctx, prompt, refs, p, seed, stem):
-        engine = image_engine()
+        engine = image_engine(p["options"])
+        if engine == "manual" and image_engine() != "manual":
+            engine = image_engine()             # asked for by hand in a film whose pictures the user brings
         if engine == "manual":
             raise StudioError("Pictures are set to be made by hand: use the Gemini tab, or choose an engine in Settings.")
         services.ensure(engine, ctx)
-        w, h = store.FORMATS[p["options"]["aspect"]]["quality"]
+        o = p["options"]
+        # small cards draw no bigger than the clip needs
+        w, h = vulkan.size(o["aspect"], "quality" if o["quality"] == "quality" else "balanced") if engine == "vulkan" else store.FORMATS[o["aspect"]]["quality"]
         tmp = store.ensure_dirs(p["id"]) / "images" / f"{stem}.new"
         try:
-            {"freevideo": freevideo, "comfy": comfy, "gemini": gemini}[engine].image(ctx, prompt, refs, w, h, seed, tmp)
+            {"freevideo": freevideo, "comfy": comfy, "gemini": gemini, "vulkan": vulkan}[engine].image(ctx, prompt, refs, w, h, seed, tmp)
             return tmp.read_bytes()
         finally:
             tmp.unlink(missing_ok=True)
@@ -389,11 +484,11 @@ class Queue:
         scene, s = store.find_shot(p, j["target"])
         if not s["image"]:
             raise StudioError("This shot needs its picture first.")
-        o = p["options"]
+        o, resumed = p["options"], bool(ctx.ext)
         engine = video_engine(o)
         root = store.ensure_dirs(p["id"])
         services.ensure(app_of(engine), ctx)
-        w, h = comfy.ltx_size(o["aspect"], o["quality"]) if engine == "ltx" else store.size(p)
+        w, h = comfy.ltx_size(o["aspect"], o["quality"]) if engine == "ltx" else vulkan.size(o["aspect"], o["quality"]) if engine == "vulkan" else store.size(p)
         if engine in ("comfy", "fasth3") and o["quality"] == "quality" and s["seconds"] > 5.2:
             w, h = store.FORMATS[o["aspect"]]["balanced"]       # 8 GB can't hold a longer clip at full size
         picture = store.media(p["id"], s["image"])
@@ -410,12 +505,13 @@ class Queue:
                 voices = [c for c in p["characters"] if c["id"] in speakers and c["voice_file"]][:3]
                 if voices:
                     refs = [c for c in p["characters"] if c["id"] in s["characters"] and c["image"]][:3]
-            prompt = director.ltx_prompt(p, scene, s) if engine == "ltx" else \
+            silent = {**p, "options": {**o, "sound": "silent"}}
+            prompt = director.ltx_prompt(p, scene, s) if engine == "ltx" else director.ltx_prompt(silent, scene, s) if engine == "vulkan" else \
                 director.video_prompt(p, scene, s, [c["id"] for c in refs], [c["id"] for c in voices])
             began = time.time()
             tmp = out.with_suffix(".new.mp4")
             try:
-                (freevideo if engine == "freevideo" else comfy).video(
+                {"freevideo": freevideo, "vulkan": vulkan}.get(engine, comfy).video(
                     ctx, prompt, first, w, h, s["seconds"], seed, tmp,
                     refs=[store.media(p["id"], c["image"]) for c in refs], voices=[store.media(p["id"], c["voice_file"]) for c in voices],
                     **({"model": engine} if engine in COMFY else {}))
@@ -426,16 +522,13 @@ class Queue:
             finally:
                 tmp.unlink(missing_ok=True)
                 first.unlink(missing_ok=True)
-            if not j["note"].startswith("Carrying on"):
-                rows = self.times.setdefault(f"{engine}-{o['quality']}", [])
-                rows.append(round((time.time() - began) / info["seconds"], 1))
-                del rows[:-15]
-                write_json(data_dir() / "timings.json", self.times)
             work = time.time() - began
+            if not resumed:
+                self.learn(f"{engine}-{o['quality']}", work / info["seconds"])
         rel, secs = out.relative_to(root).as_posix(), media.probe(out)["seconds"]
         with store.edit(p["id"]) as p:
             _, s = store.find_shot(p, j["target"])
-            s.update(clip=rel, clip_kind="motion" if engine == "motion" else "ai", clip_seconds=round(secs, 2))
+            s.update(clip=rel, clip_kind="motion" if engine == "motion" else "ai", clip_seconds=round(secs, 2), mute=engine == "vulkan")
             p["clip_work"] = round(p.get("clip_work", 0) + (0 if engine == "motion" else work))
             p.get("failed", {}).pop(j["target"], None)
         if engine == "freevideo" and o["same_voices"] and o["sound"] == "model":
@@ -460,7 +553,9 @@ class Queue:
             if p["options"]["narration"] or p["options"]["sound"] == "kokoro" or any(
                     s["lines"] and s["clip_kind"] != "ai" for _, s in store.shots(p)) and p["options"]["sound"] == "model":
                 voice.download(ctx.progress, ctx.cancelled)
+        began = time.time()
         r = film.build(store.load(j["pid"]), ctx, j["data"].get("part", 0))
+        self.learn("shot-film", (time.time() - began) / max(1, r["shots"]))
         with store.edit(j["pid"]) as p:
             p["films"].insert(0, r)
             p["stage"], p["autopilot"] = "done", False
@@ -485,6 +580,24 @@ class Queue:
     def do_fasth3(self, j, ctx):
         services.install_comfy(ctx, "fasth3")
 
+    def do_vulkan(self, j, ctx):
+        services.install_vulkan(ctx)
+
+    def do_story(self, j, ctx):
+        finder.write(j["data"]["ask"], ctx)
+
+    def do_test(self, j, ctx):
+        """One small picture, to see that this card really works and how fast it is."""
+        engine = image_engine()
+        if engine in ("manual", "gemini"):
+            raise StudioError("Install a picture engine in Setup first.")
+        out, began = data_dir() / "card-test.png", time.time()
+        services.ensure(engine, ctx)
+        {"freevideo": freevideo, "comfy": comfy, "vulkan": vulkan}[engine].image(
+            ctx, "Photorealistic portrait of a smiling Nigerian market woman in a blue headwrap, morning light, shallow depth of field", [], 512, 512, 7, out)
+        write_json(data_dir() / "card-test.json", {"seconds": round(time.time() - began), "engine": engine, "at": time.time(),
+                                                   "card": (hardware.report()["gpu"] or {}).get("name", "")})
+
     def do_ideas(self, j, ctx):
         finder.ideas(j["target"], ctx)
 
@@ -498,34 +611,60 @@ class Queue:
         n = 0
         if what == "clips" and not targets:
             self.fit(pid)
+            self.hand_on(pid)
             p = store.load(pid)
+        pic, script = self.takes(f"image-{image_engine(p['options'])}")[0], self.takes("scene")[0]
+        rate = self.rate(p["options"])[0] if what == "clips" else 0
+        follow = store.followers(p)
         if what == "bible":
-            self.add("bible", pid)
+            self.add("bible", pid, expect=self.takes("bible")[0])
             return 1
         if what == "scenes":
             for i, sc in enumerate(p["scenes"], 1):
                 if sc["id"] in targets if targets else not sc["shots"]:
-                    self.add("scene", pid, sc["id"], f"Writing scene {i}", note=note)
+                    self.add("scene", pid, sc["id"], f"Writing scene {i}", expect=script, note=note)
                     n += 1
         if what in ("cast", "images"):
             for c in p["characters"]:
                 if c["id"] in targets if targets else not c["image"]:
-                    self.add("cast", pid, c["id"], f"Drawing {c['name']}")
+                    self.add("cast", pid, c["id"], f"Drawing {c['name']}", expect=pic)
                     n += 1
         if what == "images":
             for _, s in store.shots(p):
-                if s["id"] in targets if targets else not s["image"]:
-                    self.add("image", pid, s["id"], f"Picture {store.label(p, s['id'])}")
+                if s["id"] in targets if targets else not s["image"] and s["id"] not in follow:
+                    self.add("image", pid, s["id"], f"Picture {store.label(p, s['id'])}", expect=pic)
                     n += 1
         if what == "clips":
             for _, s in store.shots(p):
                 if s["image"] and (s["id"] in targets if targets else s["animate"] and not s["clip"]):
-                    self.add("video", pid, s["id"], f"Clip {store.label(p, s['id'])}")
+                    self.add("video", pid, s["id"], f"Clip {store.label(p, s['id'])}", expect=s["seconds"] * rate)
                     n += 1
         if what == "film":
-            self.add("film", pid, str(targets or 0), "Making the film" + (f", part {targets}" if targets else ""), part=int(targets or 0))
+            self.add("film", pid, str(targets or 0), "Making the film" + (f", part {targets}" if targets else ""), part=int(targets or 0),
+                     expect=self.takes("shot-film")[0] * sum(1 for _ in store.shots(p)))
             n = 1
         return n
+
+    def hand_on(self, pid):
+        """Give each shot that carries on its first frame, once the shot before it is finished."""
+        p = store.load(pid)
+        follow, failed, before = store.followers(p), p.get("failed") or {}, None
+        for _, s in store.shots(p):
+            if s["id"] in follow and not s["image"]:
+                tmp = store.ensure_dirs(pid) / "images" / f"{s['id']}.last.png"
+                try:
+                    if before["clip"] and before["clip_kind"] == "ai":
+                        media.last_frame(store.media(pid, before["clip"]), tmp)
+                        data = tmp.read_bytes()
+                    elif before["image"] and (not before["animate"] or before["clip"] or before["id"] in failed):
+                        data = store.media(pid, before["image"]).read_bytes()
+                    else:
+                        before = s
+                        continue
+                    s["image"] = self.set_picture(pid, s["id"], data)
+                finally:
+                    tmp.unlink(missing_ok=True)
+            before = s
 
     def autopilot(self, pid, on=True):
         with store.edit(pid) as p:
@@ -557,7 +696,7 @@ class Queue:
             try:
                 video_engine()
             except StudioError:
-                return self.installing("freevideo", "ltx", "fasth3")
+                return self.installing("freevideo", "ltx", "fasth3", "vulkan")
         return False
 
     def advance(self, pid):
@@ -568,7 +707,9 @@ class Queue:
                 return
             if p["images_ok"] or not p["options"]["approve_images"]:
                 self.fit(pid)
+                self.hand_on(pid)
                 p = store.load(pid)
+            follow, by = store.followers(p), image_engine(p["options"])
             shots, failed = [s for _, s in store.shots(p)], p.get("failed") or {}
             stage, notice, go = "script", "", None
             if not p["scenes"]:
@@ -577,20 +718,20 @@ class Queue:
                 go = ("scenes",)
             elif p["options"]["approve_script"] and not p["script_ok"]:
                 stage = "review_script"
-            elif any(not c["image"] for c in p["characters"]) or any(not s["image"] for s in shots):
+            elif (by != "manual" or p["options"]["drawn_by"] != "hand") and any(not c["image"] for c in p["characters"]) or any(not s["image"] and s["id"] not in follow for s in shots):
                 stage = "images"
                 if [s for s in shots if not s["image"] and s["id"] in failed]:
                     stage, notice = "stuck", "Some pictures couldn't be made. Change their prompts or add your own, then press Autopilot again."
-                elif image_engine() == "manual" and settings()["image_engine"] == "auto" and self.installing("freevideo", "comfy"):
+                elif by == "manual" and p["options"]["drawn_by"] != "hand" and settings()["image_engine"] == "auto" and self.installing("freevideo", "comfy", "vulkan"):
                     notice = "Waiting for the picture engine to finish installing. You can also bring pictures from Gemini now."
-                elif image_engine() == "manual":
+                elif by == "manual":
                     stage, notice = "gemini", "Waiting for your pictures. Open the Gemini tab, make them there and bring them back; the film then carries on by itself."
                 else:
                     go = ("images",)
             elif p["options"]["approve_images"] and not p["images_ok"]:
                 stage = "review_images"
             else:
-                left = [s["id"] for s in shots if s["animate"] and not s["clip"] and s["id"] not in failed]
+                left = [s["id"] for s in shots if s["animate"] and not s["clip"] and s["id"] not in failed and s["image"]]
                 lost = [s for s in shots if s["animate"] and not s["clip"] and s["id"] in failed]
                 if left:
                     stage, go = "clips", ("clips", left)

@@ -10,7 +10,7 @@ from pathlib import Path
 from studio import media
 
 TMP = Path(tempfile.mkdtemp(prefix="aims-fake-"))
-SEEN = {"graphs": [], "jobs": [], "auth_fail": 0, "released": 0, "uploads": 0, "chats": 0}
+SEEN = {"graphs": [], "jobs": [], "auth_fail": 0, "released": 0, "uploads": 0, "chats": 0, "bye": threading.Event()}
 FAIL = {"video": 0, "image": 0, "bad_json": 0}
 (TMP / "token").write_text("secret-token")
 
@@ -92,6 +92,14 @@ class H(BaseHTTPRequestHandler):
             m = re.search(r"/files/v/(\d+)/(\d+)/([\d.]+)", p)
             if m:
                 return self.out(clip(int(m[1]), int(m[2]), float(m[3])), raw=True)
+        if p == "/ws":                      # as ComfyUI: a ping, a picture, then a message in two parts
+            self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n" + b"\x89\x02hi")
+            SEEN["pong"] = self.rfile.read(8)
+            text = json.dumps({"type": "progress_state", "data": {"prompt_id": "far", "nodes": {"1": {"state": "finished", "value": 1, "max": 1}, "2": {"state": "running", "value": 4, "max": 8}}}}).encode()
+            self.wfile.write(b"\x82\x03\x00\x01\x02" + bytes([1, 20]) + text[:20] + bytes([0x80, 126]) + (len(text) - 20).to_bytes(2, "big") + text[20:])
+            SEEN["bye"].wait(5)
+            self.close_connection = True
+            return None
         if p == "/system_stats":
             return self.out({"system": {"comfyui_version": "0.49.0"}})
         if p.startswith("/object_info/"):
@@ -122,7 +130,7 @@ class H(BaseHTTPRequestHandler):
                 FAIL["bad_json"] -= 1
                 text = "Sure! {\"title\": "
             else:
-                text = json.dumps(SHOTS if "shots" in v["format"]["properties"] else BIBLE if "scenes" in v["format"]["properties"] else {"ideas": [
+                text = json.dumps({"title": "The Red Book", "story": "Farouk opens the red book and finds his own name in it. " * 9} if "story" in v["format"]["properties"] else SHOTS if "shots" in v["format"]["properties"] else BIBLE if "scenes" in v["format"]["properties"] else {"ideas": [
                     {"title": f"Idea {i}", "story": "Amaka finds a letter that proves the shop is hers, and her uncle will do anything to hide it."} for i in range(5)]})
             return self.out(b"".join(json.dumps({"message": {"content": text[i:i + 200]}, "done": i + 200 >= len(text)}).encode() + b"\n"
                                      for i in range(0, len(text), 200)), raw=True)

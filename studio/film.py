@@ -27,7 +27,7 @@ def speak(p, shot, cancelled=lambda: False):
     todo = []
     if shot["narration"]:
         todo.append((narration_file(p, shot["id"]), shot["narration"], o["narrator_voice"]))
-    if o["sound"] == "kokoro" or (o["sound"] == "model" and shot["lines"] and shot.get("clip_kind") == "motion"):
+    if o["sound"] == "kokoro" or (o["sound"] == "model" and shot["lines"] and (shot.get("clip_kind") == "motion" or shot.get("mute"))):
         vid = {c["id"]: c["voice_id"] for c in p["characters"]}
         todo += [(line_file(p, shot["id"], i), x["text"], vid.get(x["speaker"], "")) for i, x in enumerate(shot["lines"])]
     for f, text, v in todo:
@@ -77,7 +77,7 @@ def build(p, ctx, part=0):
             clip, own_sound = None, False
             if s["clip"]:
                 clip = store.media(pid, s["clip"])
-                own_sound = s["clip_kind"] == "ai" and o["sound"] == "model"
+                own_sound = s["clip_kind"] == "ai" and o["sound"] == "model" and not s.get("mute")
             spoken = speak({**p, "options": o}, s if clip else {**s, "clip_kind": "motion"}, ctx.cancelled)
             if clip and s["clip_kind"] == "ai":
                 secs = media.probe(clip)["seconds"]

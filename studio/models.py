@@ -29,7 +29,7 @@ _L = LTX_PAGE + "/resolve/69ecadd4932572caf956135d41cbcdbd697aa442/"
 LTX = [
     ("diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", _L + "diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", "c4279eeff115cbeaca494bd2183e7d768c38fe85a184dc6afbb7159157c44334"),
     ("text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", _L + "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", "6ce688a0aa98a5fa36a9f1e6c3f42152a498cc2b53ee8c15674c64244f91487f"),
-    ("vae/ltx-2.5-video-vae-bf16.safetensors", _L + "vae/ltx-2.5-video-vae-bf16.safetensors", "847e14ca7f3355debca0cea4eaa24ac0fbcdf0061da054ac89ca638a869ddba3"),
+    ("vae/ltx-2.5-video-vae-conv-bf16.safetensors", _L + "vae/ltx-2.5-video-vae-conv-bf16.safetensors", "685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d"),
     ("vae/ltx-2.5-audio-vae-bf16.safetensors", _L + "vae/ltx-2.5-audio-vae-bf16.safetensors", "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5"),
     ("latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors", _L + "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors", "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8")]
 _F = HF + "FastVideo/FastVideo-FastH3-Trim-Comfy/resolve/e7a92a67f10554631b7405e66a77c8d9df55cc2f/"
@@ -38,11 +38,24 @@ FASTH3 = [
     ("text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", _F + "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6"),
     ("vae/minimax_h3_video_vae_int8_convrot.safetensors", _F + "vae/minimax_h3_video_vae_int8_convrot.safetensors", "52a2c8c73583c86e4f41cdcce3a6ad0ea562987bc0bf3d60a0cef5f5c8e60c0e"),
     ("vae/minimax_h3_audio_vae_fp32.safetensors", _F + "vae/minimax_h3_audio_vae_fp32.safetensors", "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48")]
+# For the Vulkan engine: what an RX 5700 or BC-250 can hold
+VULKAN = [
+    ("flux-2-klein-4b-Q4_0.gguf", HF + "leejet/FLUX.2-klein-4B-GGUF/resolve/3b1f5a9dc3abb32238b053aeb3d823c30afdacbd/flux-2-klein-4b-Q4_0.gguf", "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4"),
+    ("Qwen3-4B-Q4_K_M.gguf", HF + "unsloth/Qwen3-4B-GGUF/resolve/22c9fc8a8c7700b76a1789366280a6a5a1ad1120/Qwen3-4B-Q4_K_M.gguf", "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a"),
+    ("flux2-vae.safetensors", HF + "Comfy-Org/flux2-dev/resolve/9630c1b4b6e690497ae0c19bb6b1b35d4ebedcb7/split_files/vae/flux2-vae.safetensors", "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5"),
+    ("FastWan2.2-TI2V-5B-q6_k.gguf", HF + "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF/resolve/3e8fe5537b1200654868aa24ea8d0f4012fb3a1e/FastWan2.2-TI2V-5B-q6_k.gguf", "416a87e30f2328dbefd7666ac90b395ead74f443748ff31c83483ac4ac6121cc"),
+    ("umt5-xxl-encoder-Q4_K_M.gguf", HF + "city96/umt5-xxl-encoder-gguf/resolve/b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7/umt5-xxl-encoder-Q4_K_M.gguf", "17cf97a5bbbc60a646d6105b832b6f657ce904a8a1ad970e4b59df0c67584a40"),
+    ("taew2_2.safetensors", HF + "Kijai/WanVideo_comfy/resolve/8260d429d19fd7a72304cad059160b95d843913f/taew2_2.safetensors", "885f67667e7d8838340d0c9ce03dd3f2da73bc2b44e3eda6e41ec1d0f725f97e")]
+SPEED = {"rate": 0.0, "at": 0.0}        # how fast this connection has been lately, in bytes a second
 PACKS = {"ltx": ("LTX-2.5: fast video with speech and sound", 39.7, LTX),
          "fasth3": ("FastH3 Trim: a lighter MiniMax H3", 38.0, FASTH3),
          "klein": ("FLUX.2 Klein 4B: pictures, keeps faces the same", 12.5, KLEIN),
          "zimage": ("Z-Image Turbo: very realistic pictures, no face references", 14.6, ZIMAGE),
          "h3": ("MiniMax H3: video with speech and sound", 41.0, H3)}
+
+
+def left_words(s):
+    return "less than a minute left" if s < 60 else f"about {round(s / 60)} min left" if s < 5400 else f"about {s / 3600:.1f} hours left"
 
 
 def fetch(url, target, progress=lambda f, t: None, cancelled=lambda: False, name=None, sha256=None, key=""):
@@ -65,6 +78,7 @@ def fetch(url, target, progress=lambda f, t: None, cancelled=lambda: False, name
                 total = have + int(r.headers.get("Content-Length") or 0)
                 if total and shutil.disk_usage(target.parent).free < total - have + 2**30:
                     raise StudioError(f"Not enough disk space for {name} ({total / 2**30:.1f} GB).")
+                began, start = time.time(), have
                 with part.open("ab" if have else "wb") as f:
                     while chunk := r.read(1 << 20):
                         if cancelled():
@@ -72,7 +86,15 @@ def fetch(url, target, progress=lambda f, t: None, cancelled=lambda: False, name
                         f.write(chunk)
                         have += len(chunk)
                         failures = 0
-                        progress(have / total if total else 0, f"Downloading {name}: {have / 2**30:.2f} of {total / 2**30:.2f} GB")
+                        spent = time.time() - began
+                        text = ""
+                        if spent > 3:
+                            rate = (have - start) / spent
+                            if spent > 12:              # follow changes in the connection
+                                began, start = began + spent / 2, start + (have - start) / 2
+                            SPEED.update(rate=rate, at=time.time())
+                            text = f", {rate / 2**20:.1f} MB/s, {left_words((total - have) / rate)}" if total and rate else ""
+                        progress(have / total if total else 0, f"Downloading {name}: {have / 2**30:.2f} of {total / 2**30:.2f} GB{text}")
             if total and have < total:
                 raise OSError("connection closed early")
             break

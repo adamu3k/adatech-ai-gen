@@ -7,8 +7,8 @@ NAME = "Adatech AI Gen"
 ROOT = Path(SPECPATH)
 binaries = []
 datas = [(str(ROOT / "bin"), "bin"), (str(ROOT / "web"), "web"), (str(ROOT / "tools"), "tools"), (str(ROOT / "THIRD_PARTY.md"), "."), (str(ROOT / "LICENSE"), ".")]
-hidden = ["clr"]
-for pkg in ("onnxruntime", "webview", "kokoro_onnx", "espeakng_loader", "phonemizer", "language_tags"):
+hidden = ["clr", "segno"]
+for pkg in ("segno", "onnxruntime", "webview", "kokoro_onnx", "espeakng_loader", "phonemizer", "language_tags"):
     try:
         d, b, h = collect_all(pkg)
     except Exception:

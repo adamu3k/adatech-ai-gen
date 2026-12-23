@@ -2,6 +2,7 @@
 import argparse
 import io
 import os
+import signal
 import sys
 import threading
 import time
@@ -11,7 +12,7 @@ for _n in ("stdout", "stderr"):             # a windowed .exe has no console to 
     if getattr(sys, _n) is None:
         setattr(sys, _n, io.StringIO())
 
-from studio import APP_NAME, __version__, config, server      # noqa: E402
+from studio import APP_NAME, __version__, config, media, server, services      # noqa: E402
 
 
 def already_open():
@@ -37,6 +38,9 @@ def main():
     ap = argparse.ArgumentParser(description=APP_NAME)
     ap.add_argument("--browser", action="store_true", help="open in the web browser instead of a window")
     ap.add_argument("--no-open", action="store_true", help="only run the server")
+    ap.add_argument("--server", action="store_true", help="no window: phones and other computers use the app over the network, with a key")
+    ap.add_argument("--allow-internet", action="store_true", help="with --server: also accept addresses outside your own network. Put it behind HTTPS")
+    ap.add_argument("--new-key", action="store_true", help="make a new key; devices must sign in again")
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--install", action="store_true", help="install every engine that suits this computer")
     ap.add_argument("--accept-model-license", action="store_true", help="you have read and accept the MiniMax H3 and NVIDIA CUDA licences")
@@ -50,7 +54,16 @@ def main():
         if not a.no_open and not config.http(url + "api/focus", {}, {"X-Studio": "1"}, timeout=10).get("window"):
             webbrowser.open(url)
         return
+    a.no_open |= a.server
+    server.ANYWHERE = a.allow_internet
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))       # a server being stopped: close the engines too
+    services.sweep()
+    media.get_tools(lambda t: print(t, flush=True))
     srv, url = server.start(a.port)
+    if a.server or a.new_key:
+        server.share(True, a.new_key)
+        v = server.share_info()
+        print("Open one of these on a phone or another computer: " + "  ".join(v["urls"]) + f"\nKey: {v['key']}", flush=True)
     config.write_json(config.data_dir() / "running.json", {"url": url, "pid": os.getpid()})
     print(f"{APP_NAME} {__version__} is running at {url}", flush=True)
     if a.install:

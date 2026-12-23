@@ -1,8 +1,14 @@
-"""The local web server behind the window. Only this computer can reach it."""
+"""The local web server behind the window. Only this computer can reach it, unless the user lets phones and other computers in with a key."""
+import base64
+import hashlib
+import hmac
+import ipaddress
 import json
 import mimetypes
 import os
 import re
+import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -11,13 +17,14 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, config, director, film, finder, hardware, llm, media, services, store, voice
+from . import __version__, config, director, film, finder, hardware, llm, media, models, services, store, voice
 from .config import WEB, StudioError, http, public_settings, save_settings
 from .engines import comfy, freevideo
 from .jobs import Queue
 
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 MAX_UPLOAD = 300 * 2**20
 Q = None
 WINDOW = None
@@ -33,14 +40,18 @@ def engine_status(fresh=False):
                 "freevideo": {**freevideo.status(), "installed": services.fv_installed(), "ours": services.ours("freevideo")},
                 "comfy": {**comfy.status(), "installed": services.comfy_installed(), "ours": services.ours("comfy")},
                 "ollama": {"running": tags is not None, "models": tags or [], "installed": bool(services.ollama_exe()), "ours": services.ours("ollama")},
-                "clips": services.clips_ready(), "kokoro": voice.ready(), "hardware": hardware.report()}, at=time.time())
+                "vulkan": {"running": False, "installed": services.vulkan_installed()}, "clips": services.clips_ready(), "kokoro": voice.ready(), "hardware": hardware.report()}, at=time.time())
         return _status["value"]
 
 
 # ---- actions: every one takes the JSON body and returns JSON ----------------------------------------------------
 
 def a_state(b):
-    return {"version": __version__, "projects": store.listing(), "jobs": Q.view()}
+    rows = store.listing()
+    for r in rows:
+        if r["autopilot"] or any(j["pid"] == r["id"] and j["status"] in ("queued", "running") for j in Q.jobs):
+            r["forecast"] = Q.forecast(store.load(r["id"]))
+    return {"version": __version__, "projects": rows, "jobs": Q.view()}
 
 
 def a_choices(b):
@@ -50,7 +61,7 @@ def a_choices(b):
 
 def a_project(b):
     p = store.load(b["id"])
-    return {"project": store.public(p), "jobs": [j for j in Q.view() if j["pid"] == p["id"]], "estimate": Q.estimate(p),
+    return {"project": store.public(p), "jobs": [j for j in Q.view() if j["pid"] == p["id"]], "estimate": Q.estimate(p), "forecast": Q.forecast(p),
             "parts": len(film.parts_of(p)) if p["scenes"] else 0}
 
 
@@ -165,7 +176,8 @@ def a_prompts(b):
     rows = director.picture_prompts(p)
     for scene, s in store.shots(p):
         next(r for r in rows if r["id"] == s["id"])["video"] = director.video_prompt(p, scene, s)
-    return {"prompts": rows}
+    spare = {s["id"] for _, s in store.shots(p) if not s["image"]} & store.followers(p)        # these start from the shot before
+    return {"prompts": [r for r in rows if r["id"] not in spare]}
 
 
 def a_handoff(b):
@@ -189,7 +201,6 @@ def a_image_link(b):
     url = str(b.get("url", "")).strip()
     m = re.match(r"data:image/[\w+.-]+;base64,(.+)", url, re.S)
     if m:
-        import base64
         data = base64.b64decode(m[1])
     else:
         if not re.match(r"https?://", url):
@@ -227,6 +238,83 @@ def a_settings(b):
     return {"settings": public_settings()}
 
 
+# ---- phones and other computers ---------------------------------------------------------------------------------
+
+ANYWHERE = False            # --allow-internet: also let in addresses from outside the home or office network
+_remote = None
+_tries = {}                 # address -> times of wrong keys
+ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def pass_of(key):
+    """What a phone keeps after signing in. A new key makes every old one useless."""
+    return hashlib.sha256(b"adatech-ai-gen:" + key.encode()).hexdigest()
+
+
+def new_key():
+    k = "".join(secrets.choice(ALPHABET) for _ in range(12))
+    return f"{k[:4]}-{k[4:8]}-{k[8:]}"
+
+
+def addresses():
+    """This computer's addresses on its own networks, the most likely one first."""
+    found = []
+    for target in ("192.168.1.1", "100.100.100.100"):       # nothing is sent; this only asks which way out would be used
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            try:
+                s.connect((target, 9))
+                found.append(s.getsockname()[0])
+            except OSError:
+                pass
+    try:
+        found += [a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+    except OSError:
+        pass
+    return [a for a in dict.fromkeys(found) if not a.startswith(("127.", "169.254."))]
+
+
+def share(on, fresh=False):
+    """Open or close the door for other devices."""
+    global _remote
+    if on and (fresh or not config.settings()["share_key"]):
+        save_settings({"share_key": new_key()})
+    if on and not _remote:
+        port = config.settings()["share_port"]
+        for p in range(port, port + 20):
+            try:
+                _remote = Server(("0.0.0.0", p), Remote)
+                break
+            except OSError:
+                continue
+        if not _remote:
+            raise StudioError("No free network port was found on this computer.")
+        threading.Thread(target=_remote.serve_forever, daemon=True).start()
+    elif not on and _remote:
+        old, _remote = _remote, None
+        old.shutdown()
+        old.server_close()
+    save_settings({"share": bool(on)})
+
+
+def share_info():
+    s, on = config.settings(), _remote is not None
+    urls = [f"http://{a}:{_remote.server_address[1]}/" for a in addresses()] if on else []
+    qr = ""
+    if urls:
+        try:
+            import segno
+            qr = segno.make(f"{urls[0]}#key={s['share_key']}", error="m").svg_data_uri(scale=5, border=2, dark="#0c0e15", light="#fff")
+        except ImportError:
+            pass
+    return {"on": on, "urls": urls, "key": s["share_key"] if on else "", "qr": qr}
+
+
+def a_share(b):
+    if "on" in b:
+        share(bool(b["on"]), bool(b.get("fresh")))
+    return {"share": share_info()}
+
+
 def a_engines(b):
     return {**engine_status(bool(b.get("fresh"))), "errors": _engine_errors}
 
@@ -235,13 +323,26 @@ def a_setup(b):
     """What can be installed here, and what already is."""
     if b.get("drive"):
         services.move_to_drive(b["drive"])
-    return {"setup": services.components(), "license_ok": public_settings()["h3_license_ok"]}
+    fresh = time.time() - models.SPEED["at"] < 120
+    return {"setup": services.components(), "license_ok": public_settings()["h3_license_ok"], "speed": models.SPEED["rate"] if fresh else 0, "test": card_test()}
+
+
+def card_test():
+    try:
+        v = json.loads((config.data_dir() / "card-test.json").read_text(encoding="utf-8"))
+        return {**v, "image": "data:image/png;base64," + base64.b64encode((config.data_dir() / "card-test.png").read_bytes()).decode()}
+    except (OSError, ValueError):
+        return None
+
+
+def a_card_test(b):
+    Q.add("test", title="Testing the card", expect=Q.takes("test")[0])
 
 
 def a_install(b):
     """One click: queue every chosen part. They install one after another and carry on after a restart."""
     rows = {c["id"]: c for c in services.components()["components"]}
-    want = [k for k in ("kokoro", "ollama", "freevideo", "comfy", "ltx", "fasth3") if k in (b.get("parts") or [])]
+    want = [k for k in ("kokoro", "ollama", "vulkan", "freevideo", "comfy", "ltx", "fasth3") if k in (b.get("parts") or [])]
     if not want:
         raise StudioError("Choose at least one part to install.")
     for k in want:
@@ -280,12 +381,37 @@ def a_ideas(b):
     """Without words: the ideas made last time. With words: ask the director for new ones."""
     words = str(b.get("words") or "").strip()[:200]
     if words:
-        Q.add("ideas", target=words, title="Thinking of stories")
+        Q.add("ideas", target=words, title="Thinking of stories", expect=Q.takes("ideas")[0])
     try:
         saved = json.loads((config.data_dir() / "ideas.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {"words": "", "ideas": []}
     return {**saved, "job": next((j for j in reversed(Q.view()) if j["kind"] == "ideas"), None)}
+
+
+def a_stories(b):
+    """The user's own shelf: stories written here, brought in, or kept."""
+    return {"stories": finder.shelf(), "job": next((j for j in reversed(Q.view()) if j["kind"] == "story"), None)}
+
+
+def a_story_write(b):
+    """From a title or a few rough words to a whole story."""
+    v = {k: str(b.get(k) or "").strip()[:n] for k, n in (("title", 120), ("rough", 3000), ("feel", 60), ("place", 80), ("end", 60), ("size", 10))}
+    if not v["title"] and not v["rough"]:
+        raise StudioError("Give a title or describe your story in a few words.")
+    Q.add("story", target=str(time.time()), title="Writing your story", expect=Q.takes("story")[0], **{"ask": v})
+
+
+def a_stories_pull(b):
+    return {"added": finder.pull()}
+
+
+def a_story_save(b):
+    return {"story": finder.keep(b["story"])}
+
+
+def a_story_delete(b):
+    finder.drop(b["story"])
 
 
 def a_focus(b):
@@ -297,7 +423,7 @@ def a_focus(b):
 
 
 def a_uninstall(b):
-    if Q.installing("ollama", "freevideo", "comfy", "ltx", "fasth3"):
+    if Q.installing("ollama", "vulkan", "freevideo", "comfy", "ltx", "fasth3"):
         raise StudioError("Wait for the installation to finish or stop it first.")
     services.uninstall(b["part"])
 
@@ -384,6 +510,9 @@ class Handler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
         return host in ("127.0.0.1", "localhost") and self.client_address[0] == "127.0.0.1"
 
+    def _action(self, name):
+        return ACTIONS.get(name)
+
     def _send(self, status, body, kind="application/json", extra=None):
         self.send_response(status)
         self.send_header("Content-Type", kind)
@@ -402,6 +531,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         # The page's own header: other web sites can't send it, so they can't start work or read projects.
         size = int(self.headers.get("Content-Length") or 0)
+        self.connection.settimeout(120)
         if not self._local() or self.headers.get("X-Studio") != "1" or size > MAX_UPLOAD:
             self.close_connection = True
             return self._json({"error": "Refused."}, 403)
@@ -411,7 +541,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/upload":
                 q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
                 return self._json({"ok": True, **upload(q, body)})
-            fn = ACTIONS.get(url.path.removeprefix("/api/"))
+            fn = self._action(url.path.removeprefix("/api/"))
             if not fn:
                 return self._json({"error": "Unknown action."}, 404)
             b = json.loads(body or b"{}")
@@ -475,6 +605,74 @@ class Handler(BaseHTTPRequestHandler):
                 left -= len(chunk)
 
 
+class Remote(Handler):
+    """The same app for a phone or another computer. Nothing but the sign-in page is given away without the key."""
+    timeout = 60
+    OPEN = ("/login.html", "/app.css", "/icon.png", "/icon-512.png", "/app.webmanifest")
+    HERE_ONLY = ("open", "focus", "share")                          # these belong to the computer itself
+    KEEP = ("projects_dir", "engines_dir", "comfy_dir", "share", "share_key", "share_port")
+
+    def _near(self):
+        a = ipaddress.ip_address(self.client_address[0])
+        return ANYWHERE or a.is_private or a.is_loopback or a in ipaddress.ip_network("100.64.0.0/10")         # the last one is Tailscale
+
+    def _local(self):
+        want = pass_of(config.settings()["share_key"])
+        got = re.search(r"(?:^|;\s*)adatech=([0-9a-f]{64})(?:;|$)", self.headers.get("Cookie") or "")
+        return self._near() and bool(got) and hmac.compare_digest(got[1], want)
+
+    def _action(self, name):
+        if name in self.HERE_ONLY:
+            return lambda b: (_ for _ in ()).throw(StudioError("This works only on the computer itself."))
+        if name == "settings":
+            return lambda b: a_settings({**b, "values": {k: v for k, v in (b.get("values") or {}).items() if k not in self.KEEP}})
+        return ACTIONS.get(name)
+
+    def _sign_in(self):
+        size, who, now = int(self.headers.get("Content-Length") or 0), self.client_address[0], time.time()
+        if not self._near() or self.headers.get("X-Studio") != "1" or size > 1000:
+            self.close_connection = True
+            return self._json({"error": "Refused."}, 403)
+        body = self.rfile.read(size)
+        for a in [a for a, times in _tries.items() if now - times[-1] > 600]:
+            _tries.pop(a, None)
+        if len(_tries.get(who, [])) >= 8 or len(_tries) > 200:
+            return self._json({"error": "Too many wrong keys. Wait ten minutes."}, 429)
+        try:
+            key = re.sub(r"[^A-Z0-9]", "", str(json.loads(body)["key"]).upper())
+        except (ValueError, KeyError, TypeError):
+            key = ""
+        real = config.settings()["share_key"]
+        if not real or not hmac.compare_digest(key, re.sub(r"[^A-Z0-9]", "", real.upper())):
+            _tries.setdefault(who, []).append(now)
+            return self._json({"error": "That key isn't right."}, 401)
+        _tries.pop(who, None)
+        self._send(200, b'{"ok": true}', extra={"Set-Cookie": f"adatech={pass_of(real)}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"})
+
+    def do_POST(self):
+        if urllib.parse.urlsplit(self.path).path == "/api/sign_in":
+            return self._sign_in()
+        if self._near() and not self._local():
+            self.close_connection = True
+            return self._json({"error": "Sign in again.", "sign_in": True}, 401)
+        return super().do_POST()
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if not self._near():
+            return self._json({"error": "Refused."}, 403)
+        if path in self.OPEN:
+            return self._file(WEB / path[1:])
+        if path in ("/", "/index.html"):
+            if not self._local():
+                return self._file(WEB / "login.html")
+            page = (WEB / "index.html").read_text(encoding="utf-8").replace("<html lang", '<html data-remote="1" lang', 1)
+            return self._send(200, page.encode(), "text/html; charset=utf-8")
+        return super().do_GET()
+
+    do_HEAD = do_GET
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != "nt"       # on Windows this would let two copies share a port
@@ -491,10 +689,18 @@ def start(port=8790):
     Q = Queue()
     Q.start()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    if config.settings()["share"]:
+        try:
+            share(True)
+        except StudioError as e:
+            print("Phone access:", e, flush=True)
     return srv, f"http://127.0.0.1:{srv.server_address[1]}/"
 
 
 def stop(srv):
+    if _remote:
+        _remote.shutdown()
+        _remote.server_close()
     Q.close()
     services.stop_all()
     srv.shutdown()

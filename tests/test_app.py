@@ -5,12 +5,13 @@ import shutil
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 DATA = tempfile.mkdtemp(prefix="aims-test-")
 os.environ["ADATECH_DATA"] = DATA
 
 from studio import config, director, finder, hardware, models, llm, media, server, services, store, voice      # noqa: E402
-from studio.engines import comfy, freevideo                                          # noqa: E402
+from studio.engines import comfy, freevideo, vulkan                                  # noqa: E402
 from tests import fake                                                               # noqa: E402
 
 STORY = "Emeka loses his job and Linda leaves him."
@@ -44,7 +45,7 @@ class App(unittest.TestCase):
     def api(self, name, **b):
         return config.http(self.base + "api/" + name, b, {"X-Studio": "1"}, timeout=60)
 
-    def wait(self, pid, stages, secs=100):
+    def wait(self, pid, stages, secs=220):
         end = time.time() + secs
         while time.time() < end:
             v = self.api("project", id=pid)
@@ -148,6 +149,48 @@ class App(unittest.TestCase):
         self.assertIn('"gemini_key_set": true', s)
         self.api("settings", values={"gemini_key": ""})
 
+    def test_phone_needs_the_key(self):
+        """Other devices see only the sign-in page until they give the key, and never the parts that belong to the computer."""
+        import http.client
+        config.save_settings({"share_port": 18791})
+        self.api("share", on=True)
+        try:
+            port, key = server._remote.server_address[1], config.settings()["share_key"]
+
+            def ask(method, path, body=None, cookie=""):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                c.request(method, path, body and json.dumps(body), {"X-Studio": "1", **({"Cookie": cookie} if cookie else {})})
+                r = c.getresponse()
+                return r.status, r.read().decode("utf-8", "replace"), r.getheader("Set-Cookie") or ""
+            self.assertIn("Type the key", ask("GET", "/")[1])
+            for path in ("/app.js", "/index.html/../app.js", "/media/x/y.mp4", "/login.html/../../app.py"):
+                self.assertNotEqual(ask("GET", path)[0], 200, path)
+            self.assertEqual(ask("POST", "/api/state", {})[0], 401)
+            self.assertEqual(ask("POST", "/api/state", {}, "adatech=" + "0" * 64)[0], 401)
+            self.assertEqual(ask("POST", "/api/sign_in", {"key": "WRONG"})[0], 401)
+            status, _, cookie = ask("POST", "/api/sign_in", {"key": key.lower().replace("-", " ")})
+            self.assertEqual(status, 200)
+            self.assertTrue("HttpOnly" in cookie and "SameSite=Strict" in cookie and key not in cookie)
+            cookie = cookie.split(";")[0]
+            self.assertIn('data-remote="1"', ask("GET", "/", cookie=cookie)[1])
+            status, text, _ = ask("POST", "/api/state", {}, cookie)
+            self.assertTrue(status == 200 and "projects" in text)
+            self.assertEqual(ask("POST", "/api/share", {"on": True}, cookie)[0], 400)
+            before = config.settings()
+            status, text, _ = ask("POST", "/api/settings", {"values": {"projects_dir": "C:/x", "share_key": "A", "max_temp": 80}}, cookie)
+            after = config.settings()
+            self.assertEqual((after["projects_dir"], after["share_key"], after["max_temp"]), (before["projects_dir"], key, 80))
+            self.assertNotIn(key, text)
+            for _ in range(9):
+                last = ask("POST", "/api/sign_in", {"key": "NO"})[0]
+            self.assertEqual(last, 429)
+            self.api("share", on=True, fresh=True)
+            self.assertEqual(ask("POST", "/api/state", {}, cookie)[0], 401, "a new key signs everybody out")
+        finally:
+            server._tries.clear()
+            self.api("share", on=False)
+        self.assertIsNone(server._remote)
+
     def test_queue_survives_a_restart(self):
         from studio.jobs import Queue
         q = Queue()
@@ -163,12 +206,14 @@ class App(unittest.TestCase):
     def test_small_things(self):
         self.assertTrue(all(comfy.frames(s) % 17 == 5 for s in (1, 4, 5, 7.5, 10)))
         self.assertGreaterEqual(comfy.frames(5), 120)
-        self.assertIn(hardware.report()["level"], ("none", "light", "full"))
+        self.assertIn(hardware.report()["level"], ("none", "light", "vulkan", "comfy", "full"))
         self.assertTrue(freevideo.status()["running"])
         self.assertEqual(media.ass_text("a{\\b1}b\\N"), "a(/b1)b/N")
         self.assertEqual(" ".join(director._pieces("One two three. " * 20)).split(), ("One two three. " * 20).split())
 
 
+    @mock.patch.object(services, "PLATFORM", "windows")
+    @mock.patch.object(hardware, "PLATFORM", "windows")
     def test_one_click_setup(self):
         """Install asks for the licence, queues each part once, and refuses what this computer can't run."""
         hw = {"cards": [], "gpu": {"vendor": "nvidia", "name": "RTX 4060", "vram_mb": 8188, "used_mb": 0, "load": 0, "temp": 0, "compute": 8.9, "driver": "591.44"},
@@ -196,14 +241,35 @@ class App(unittest.TestCase):
         g = {"vendor": vendor, "name": name, "vram_mb": gb * 1024, "used_mb": 0, "load": 0, "temp": 50, "compute": compute, "driver": "591.44", "id": name}
         return {**g, "tier": hardware.tier(g), "slower": 1.0, "server": "Tesla" in name}
 
+    @mock.patch.object(hardware, "ram_gb", lambda: 32.0)
+    def test_linux_and_mac_choose_what_works_there(self):
+        """No FreeVideo outside Windows: NVIDIA cards use ComfyUI on Linux, AMD cards Vulkan, and Macs their own engine."""
+        with mock.patch.object(hardware, "PLATFORM", "linux"), mock.patch.object(services, "PLATFORM", "linux"), mock.patch("platform.machine", lambda: "x86_64"):
+            self.assertEqual([self.card(*c)["tier"] for c in (("Tesla P40", 24, 6.1), ("NVIDIA L4", 23, 8.9), ("AMD Radeon RX 9070", 16, 0.0, "amd"), ("AMD BC-250", 12, 0.0, "amd"))],
+                             ["comfy", "comfy", "vulkan", "vulkan"])
+            with mock.patch.object(hardware, "gpus", lambda fresh=False: [self.card("Tesla P40", 24, 6.1)]):
+                rows = {c["id"]: c for c in services.components()["components"]}
+                self.assertEqual([k for k in ("freevideo", "comfy", "ltx", "vulkan") if rows[k]["possible"]], ["comfy", "ltx", "vulkan"])
+        with mock.patch.object(hardware, "PLATFORM", "mac"), mock.patch.object(services, "PLATFORM", "mac"), mock.patch("platform.machine", lambda: "arm64"):
+            with mock.patch.object(hardware, "gpus", lambda fresh=False: [self.card("Apple M4", 16, 0.0, "apple")]):
+                for version, possible in (("26.2", True), ("15.5", False)):
+                    with mock.patch("platform.mac_ver", lambda v=version: (v, ("", "", ""), "arm64")):
+                        rows = {c["id"]: c for c in services.components()["components"]}
+                        self.assertEqual((rows["vulkan"]["possible"], rows["comfy"]["possible"], rows["ollama"]["possible"]), (possible, False, True))
+
+    @mock.patch.object(services, "PLATFORM", "windows")
+    @mock.patch.object(hardware, "PLATFORM", "windows")
+    @mock.patch.object(hardware, "ram_gb", lambda: 32.0)
     def test_every_kind_of_card(self):
         """The right engine and the right ComfyUI build for NVIDIA, Tesla, AMD and Intel cards."""
         for g, tier, build in ((self.card("NVIDIA GeForce RTX 4060", 8, 8.9), "full", "new"), (self.card("NVIDIA L4", 23, 8.9), "full", "new"),
                                (self.card("NVIDIA A2", 15, 8.6), "full", "new"), (self.card("Tesla T4", 15, 7.5), "comfy", "new"),
-                               (self.card("Tesla P4", 8, 6.1), "comfy", "old"), (self.card("Tesla M40", 12, 5.2), "light", "old"),
+                               (self.card("Tesla P4", 8, 6.1), "comfy", "old"), (self.card("Tesla M40", 12, 5.2), "vulkan", "old"),
                                (self.card("AMD Radeon RX 6600", 8, vendor="amd"), "comfy", "amd"), (self.card("AMD Radeon RX 9060 XT", 16, vendor="amd"), "comfy", "amd"),
-                               (self.card("AMD Radeon RX 5700", 8, vendor="amd"), "light", "old"), (self.card("AMD Radeon(TM) Graphics", 8, vendor="amd"), "light", "old"),
-                               (self.card("Intel(R) Arc(TM) B580 Graphics", 12, vendor="intel"), "comfy", "intel"), (self.card("GTX 1050 Ti", 4, 6.1), "light", "old")):
+                               (self.card("AMD Radeon RX 5700", 8, vendor="amd"), "vulkan", "old"), (self.card("Radeon RX 580 Series", 8, vendor="amd"), "vulkan", "old"), (self.card("AMD Radeon PRO W6600", 8, vendor="amd"), "comfy", "amd"),
+                               (self.card("NVIDIA RTX A2000 12GB", 12, 8.6), "full", "new"), (self.card("Quadro P4000", 8, 6.1), "comfy", "old"), (self.card("AMD Radeon(TM) Graphics", 8, vendor="amd"), "light", "old"),
+                               (self.card("Intel(R) Arc(TM) B580 Graphics", 12, vendor="intel"), "comfy", "intel"), (self.card("GTX 1050 Ti", 4, 6.1), "vulkan", "old"), (self.card("GeForce GT 1030", 2, 6.1), "light", "old"), (self.card("Intel(R) UHD Graphics", 6, vendor="intel"), "light", "old"),
+                               (self.card("Apple M2", 10, vendor="apple"), "vulkan", "old")):
             self.assertEqual((g["tier"], services.comfy_build(g)), (tier, build), g["name"])
         real, rows = hardware.gpus, [self.card("AMD Radeon RX 9070", 16, vendor="amd"), self.card("GeForce RTX 3050", 8, 8.6), self.card("Tesla P4", 8, 6.1)]
         try:
@@ -253,6 +319,109 @@ class App(unittest.TestCase):
             services.comfy_installed, services.pack_ready, services.ensure = ready
             config.save_settings({"comfy_url": "http://127.0.0.1:9"})
             server.Q.times = {}
+
+    def test_vulkan_cards_make_a_film(self):
+        """An RX 5700 from story to film: the Vulkan engine makes the clips and the voices are added afterwards."""
+        report, ready, real = hardware.report, services.vulkan_installed, (vulkan.image, vulkan.video)
+        hw = {**report(), "level": "vulkan", "gpu": self.card("AMD Radeon RX 5700", 8, vendor="amd")}
+        starts = []
+
+        def clip(ctx, prompt, picture, w, h, seconds, seed, out, **_):
+            starts.append((prompt, w, h))
+            out.write_bytes(fake.clip(w, h, seconds))
+        try:
+            hardware.report, services.vulkan_installed = lambda: hw, lambda: True
+            vulkan.image, vulkan.video = lambda ctx, prompt, refs, w, h, seed, out: out.write_bytes(fake.PNG), clip
+            config.save_settings({"image_engine": "auto", "video_engine": "auto", "freevideo_url": "http://127.0.0.1:9"})
+            pid = self.api("create", story=STORY, options={"minutes": 0.25, "quality": "draft", "approve_script": False, "approve_images": False, "pictures": "few", "export": "720p"})["id"]
+            self.api("autopilot", id=pid)
+            p = self.wait(pid, ["done"])
+            rows = [s for _, s in store.shots(p)]
+            self.assertTrue(all(s["mute"] and s["clip_kind"] == "ai" and s["image"] for s in rows))
+            self.assertEqual(starts[0][1:], (640, 384))
+            self.assertNotIn("They let me go today", starts[0][0])
+            drawn = [j for j in server.Q.jobs if j["pid"] == pid and j["kind"] == "image"]
+            self.assertEqual(len(drawn), len(rows) - len(store.followers(p)))
+            self.assertTrue(store.followers(p))
+            by_hand = self.api("create", story=STORY, options={"pictures": "few", "drawn_by": "hand"})["id"]
+            self.api("import_script", id=by_hand, text=json.dumps({**fake.BIBLE, "scenes": [{**fake.BIBLE["scenes"][0], "shots": fake.SHOTS["shots"]}]}))
+            skipped = store.followers(store.load(by_hand))
+            self.assertTrue(skipped and not skipped & {r["id"] for r in self.api("prompts", id=by_hand)["prompts"]})
+            f = self.api("project", id=pid)["forecast"]
+            self.assertEqual((f["left"], f["done"]), (0, 1))
+        finally:
+            hardware.report, services.vulkan_installed, (vulkan.image, vulkan.video) = report, ready, real
+            config.save_settings({"freevideo_url": self.url})
+
+    def test_vulkan_engine_talks_to_the_right_card(self):
+        listing = "Vulkan0\tIntel(R) HD Graphics 630\nVulkan1\tNVIDIA GeForce GTX 1050 Ti\nCPU\tIntel(R) Core(TM)\n"
+        self.assertEqual(vulkan.device(listing, "NVIDIA GeForce GTX 1050 Ti"), "Vulkan1")
+        self.assertEqual(vulkan.device("Vulkan0\tAMD Radeon Graphics (RADV GFX1013)\n", "AMD BC-250"), "Vulkan0")
+        self.assertEqual(vulkan.device("Vulkan0\tAMD Radeon RX 5700\nVulkan1\tAMD Radeon(TM) Graphics\n", "AMD Radeon RX 5700"), "Vulkan0")
+        with self.assertRaises(config.StudioError):
+            vulkan.device("CPU\tIntel", "AMD Radeon RX 5700")
+        log = "loading\n  |==| 298/298 - 429.16MB/s\n[I] sampling started: method=euler\n"
+        self.assertEqual(vulkan.follow("loading", 4), (None, "Loading the model"))
+        self.assertEqual(vulkan.follow(log, 4), (None, "Step 1 of 4"))
+        log += "\r  |==>  | 2/4 -   6.29s/it - ETA 00:24\x1b[K"
+        self.assertEqual(vulkan.follow(log, 4), (0.475, "Step 3 of 4"))
+        self.assertEqual(vulkan.follow(log + "\n[I] sample completed in 37.40 s\n | 4/8 - 1.7it/s", 4), (0.85 + 0.12 * 4 / 8, "Finishing the frames"))
+        self.assertTrue(all(vulkan.frames(s) % 4 == 1 for s in (1, 3.3, 5, 7)) and vulkan.frames(60) == 121)
+
+    def test_progress_and_time_left(self):
+        """What the engine says wins; then its speed so far; then how long such jobs take. A bar never claims to be done early."""
+        pace, now = server.Q.pace, time.time()
+        j = {"status": "running", "lane": "gpu", "progress": 0, "started": now - 30, "expect": 60}
+        self.assertEqual(pace(j, now), (0.5, 30))
+        self.assertEqual(pace({**j, "started": now - 600}, now)[0], 0.9)
+        self.assertEqual(pace({**j, "progress": 0.6, "seen": now, "started": now - 60}, now), (0.6, 40))
+        self.assertEqual(pace({**j, "progress": 0.6, "left": 50, "seen": now - 10}, now), (0.6, 40))
+        self.assertEqual(pace({**j, "status": "queued"}, now), (0, 60))
+        self.assertEqual(pace({**j, "lane": "setup", "progress": 0.2, "expect": 0}, now), (0.2, None))
+        graph = {"1": {"class_type": "CLIPTextEncode"}, "2": {"class_type": "SamplerCustomAdvanced"}, "3": {"class_type": "VAEDecodeTiled"}}
+        kept = config.settings()["comfy_url"]
+        config.save_settings({"comfy_url": self.url})
+        try:
+            fake.SEEN["bye"].clear()
+            comfy.listen()
+            end = time.time() + 5
+            while "far" not in comfy.LIVE and time.time() < end:
+                time.sleep(0.05)
+        finally:
+            fake.SEEN["bye"].set()
+            config.save_settings({"comfy_url": kept})
+        f, words = comfy.far(graph, comfy.LIVE["far"])
+        self.assertAlmostEqual(f, (5 + 30) / 79)
+        self.assertEqual(words, "Step 5 of 8")
+        self.assertEqual(fake.SEEN["pong"][0], 0x8A)
+
+    def test_story_page(self):
+        """A title and a few words become a story; storybooks come in with their writer's name; both can be changed and removed."""
+        self.api("story_write", title="", rough="A son finds his name in his mother's red book", size="short")
+        end = time.time() + 20
+        while (rows := self.api("stories")["stories"])[0]["from"] != "written" and time.time() < end:
+            time.sleep(0.2)
+        self.assertEqual(rows[0]["title"], "The Red Book")
+        with self.assertRaises(config.HttpError):
+            self.api("story_write", title="", rough=" ")
+        page = "# The Drum\n\n##\n" + "\n\n##\n".join(["Ama hears a drum by the river at night. " * 5] * 5) + "\n\n##\n* License: [CC-BY]\n* Text: Ama Writer\n* Language: en\n"
+        self.assertIsNone(finder.book("x.md", page.replace("CC-BY", "CC-BY-NC")))
+        real = finder.http
+        try:
+            finder.http = lambda url, timeout=0, raw=False: page.encode() if raw else [{"name": f"{i}.md", "size": 2000} for i in range(3)]
+            self.assertEqual(self.api("stories_pull")["added"], 3)
+            with self.assertRaises(config.HttpError):
+                self.api("stories_pull")
+        finally:
+            finder.http = real
+        s = self.api("stories")["stories"][0]
+        self.assertIn("Ama Writer", s["credit"])
+        self.assertNotIn("License", s["text"])
+        self.api("story_save", story={**s, "title": "New name"})
+        self.assertEqual(self.api("stories")["stories"][0]["title"], "New name")
+        for x in (s["id"], "s-twin"):
+            self.api("story_delete", story=x)
+        self.assertFalse({s["id"], "s-twin"} & {x["id"] for x in self.api("stories")["stories"]})
 
     def test_hot_card_rests(self):
         temps, real, sleep = [90, 80, 60], hardware.gpus, time.sleep

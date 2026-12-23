@@ -1,4 +1,5 @@
 """ffmpeg: looking at files, stills with camera movement, shot mixing and the finished film."""
+import gzip
 import json
 import os
 import re
@@ -8,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from .config import BASE, NO_WINDOW, Cancelled, StudioError, run
+from .config import BASE, NO_WINDOW, PLATFORM, Cancelled, StudioError, data_dir, run
 
 FPS = 24
 IMAGE_TYPES = {"png": ".png", "mjpeg": ".jpg", "webp": ".webp"}
@@ -16,13 +17,36 @@ IMAGE_TYPES = {"png": ".png", "mjpeg": ".jpg", "webp": ".webp"}
 
 def tool(name):
     exe = name + (".exe" if os.name == "nt" else "")
-    for d in (BASE / "bin", BASE):
+    for d in (BASE / "bin", BASE, data_dir() / "bin"):
         if (d / exe).is_file():
             return str(d / exe)
     found = shutil.which(name)
     if not found:
-        raise StudioError("ffmpeg is missing. Install the app again, or run: winget install Gyan.FFmpeg")
+        raise StudioError("ffmpeg is missing. Install the app again, or run: winget install Gyan.FFmpeg" if PLATFORM == "windows" else "ffmpeg is missing. Connect to the internet and start the app again.")
     return found
+
+
+# Mac and Linux fetch these once, on the first start: (file, SHA-256 of the packed file)
+_FF = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/"
+TOOLS = {"mac": (("ffmpeg-darwin-arm64.gz", "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa"), ("ffprobe-darwin-arm64.gz", "d986a8ec7b030899fe66a8a288ed809a3543338705a3ce178cfb85869c5d80be")),
+         "linux": (("ffmpeg-linux-x64.gz", "bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa"), ("ffprobe-linux-x64.gz", "25d9b6ccb05e3d9de9e04e31e2506d8dd7f9f0418981965ac6df12e8d3afd067"))}
+
+
+def get_tools(say=print):
+    """Make sure ffmpeg is here. The Windows app brings its own."""
+    from .models import fetch
+    for name, sha in TOOLS.get(PLATFORM, ()):
+        short = name.split("-")[0]
+        try:
+            tool(short)
+        except StudioError:
+            say(f"Getting {short}, once only")
+            z = fetch(_FF + name, data_dir() / "bin" / name, lambda f, t: None, lambda: False, short, sha)
+            out = data_dir() / "bin" / short
+            with gzip.open(z) as a, out.open("wb") as b:
+                shutil.copyfileobj(a, b)
+            out.chmod(0o755)
+            z.unlink()
 
 
 def ffmpeg(args, total=0, progress=None, cancelled=None):

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0c0e15">
+<meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="app.webmanifest"><link rel="apple-touch-icon" href="icon-512.png">
+<title>Adatech AI Gen</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="app.css"></head><body class="login">
+<form class="card" id="f"><img src="icon.png" alt="" width="72" height="72"><h1>Adatech AI Gen</h1><p class="mut">Type the key shown on your computer, in Settings.</p>
+<label class="f" for="k">Key</label><input id="k" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-JKLM" required>
+<p class="err small" id="e" role="alert"></p><button class="acc big">Open</button></form>
+<script>
+const k = document.getElementById("k"), e = document.getElementById("e");
+async function open_(key) {
+  try {
+    const r = await fetch("/api/sign_in", {method: "POST", headers: {"X-Studio": "1", "Content-Type": "application/json"}, body: JSON.stringify({key})});
+    if (r.ok) return location.replace("/");
+    e.textContent = (await r.json()).error;
+  } catch { e.textContent = "The computer can't be reached. Is Adatech AI Gen open there?"; }
+}
+document.getElementById("f").onsubmit = v => { v.preventDefault(); open_(k.value); };
+const given = new URLSearchParams(location.hash.slice(1)).get("key");
+if (given) { history.replaceState(null, "", "/"); k.value = given; open_(given); }
+</script></body></html>

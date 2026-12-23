@@ -2,10 +2,13 @@
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -13,6 +16,7 @@ FROZEN = bool(getattr(sys, "frozen", False))
 BASE = Path(sys._MEIPASS) if FROZEN else Path(__file__).resolve().parent.parent
 WEB = BASE / "web"
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+PLATFORM = "windows" if os.name == "nt" else "mac" if sys.platform == "darwin" else "linux"
 
 
 def data_dir():
@@ -41,10 +45,14 @@ DEFAULTS = {
     "hf_key": "",                           # Hugging Face, only to download LTX-2.5
     "claude_model": "claude-sonnet-5-6",
     # pictures and video
-    "image_engine": "auto",                 # auto | freevideo | comfy | gemini | manual
-    "video_engine": "auto",                 # auto | freevideo | ltx | fasth3 | comfy | motion
+    "image_engine": "auto",                 # auto | freevideo | comfy | vulkan | gemini | manual
+    "video_engine": "auto",                 # auto | freevideo | ltx | fasth3 | vulkan | comfy | motion
     "freevideo_url": "http://127.0.0.1:8188",
     "gpu": "",                              # empty = the most able card
+    "card_as": "",                          # empty = worked out; full | comfy | vulkan | light when the user knows better
+    "share": False,                         # phones and other computers may use this app, with the key below
+    "share_key": "",
+    "share_port": 8791,
     "cool_down": True,
     "max_temp": 82,
     "engines_dir": "",                      # empty = inside the app's own data folder
@@ -60,7 +68,7 @@ DEFAULTS = {
     "free_vram_between_stages": True,
     "still_fallback": True,
 }
-SECRETS = ("gemini_key", "claude_key", "hf_key")
+SECRETS = ("gemini_key", "claude_key", "hf_key", "share_key")
 _lock = threading.RLock()
 _settings = None
 
@@ -121,7 +129,7 @@ def public_settings():
 def projects_dir():
     p = settings()["projects_dir"]
     d = Path(p) if p else (data_dir() / "projects" if os.environ.get("ADATECH_DATA")
-                           else Path.home() / "Videos" / "Adatech AI Gen")
+                           else Path.home() / ("Movies" if PLATFORM == "mac" else "Videos") / "Adatech AI Gen")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -141,6 +149,22 @@ def _is_local(url):
     return re.match(r"https?://(127\.|localhost|\[::1\])", url) is not None
 
 
+_silent = {}            # address -> when it last failed to answer
+
+
+def _knock(url):
+    """Windows needs two seconds to say that nothing listens on a port of this computer. A program that is there answers at once."""
+    at = urllib.parse.urlsplit(url)
+    if time.time() - _silent.get(at.netloc, 0) < 3:
+        raise Unreachable("Nothing answers there.")
+    try:
+        socket.create_connection((at.hostname, at.port or 80), timeout=0.4).close()
+        _silent.pop(at.netloc, None)
+    except OSError:
+        _silent[at.netloc] = time.time()
+        raise Unreachable("Nothing answers there.") from None
+
+
 def http(url, body=None, headers=None, method=None, timeout=60, raw=False):
     """One request; JSON in and out unless raw. Raises HttpError or Unreachable."""
     headers = dict(headers or {})
@@ -149,6 +173,8 @@ def http(url, body=None, headers=None, method=None, timeout=60, raw=False):
         data = json.dumps(body).encode()
         headers.setdefault("Content-Type", "application/json")
     headers.setdefault("User-Agent", "adatech-ai-gen")
+    if _is_local(url) and os.name == "nt":
+        _knock(url)
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with (_opener.open if _is_local(url) else urllib.request.urlopen)(req, timeout=timeout) as r:

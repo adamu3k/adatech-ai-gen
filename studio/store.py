@@ -26,9 +26,11 @@ OPTIONS = {
     "narration": False, "narrator_voice": "bm_george", "subtitles": True, "music": "", "music_volume": 14,
     "title_card": True, "export": "1080p", "approve_script": True, "approve_images": True,
     "budget": 0,            # minutes the clips may take; 0 = as long as it takes
+    "pictures": "all",      # few = a shot with the same people carries on from the last frame of the one before
+    "drawn_by": "auto",     # hand = the user brings the pictures, whatever Settings says
 }
 CHOICES = {"aspect": tuple(FORMATS), "quality": ("draft", "balanced", "quality"),
-           "sound": ("model", "kokoro", "silent"), "export": ("720p", "1080p")}
+           "pictures": ("all", "few"), "drawn_by": ("auto", "hand"), "sound": ("model", "kokoro", "silent"), "export": ("720p", "1080p")}
 
 
 def export_size(o):
@@ -171,6 +173,22 @@ def find(rows, rid, what="item"):
     raise StudioError(f"That {what} is no longer in the project.")
 
 
+def followers(p):
+    """Shots that need no picture of their own: they start on the last frame of the shot before. Never more than two in a row, or faces drift."""
+    out = set()
+    if p["options"].get("pictures") != "few":
+        return out
+    for scene in p["scenes"]:
+        run, before = 0, None
+        for s in scene["shots"]:
+            ok = before and s["characters"] and set(s["characters"]) <= set(before["characters"]) and "insert" not in s["framing"] and run < 2
+            run = run + 1 if ok else 0
+            if ok:
+                out.add(s["id"])
+            before = s
+    return out
+
+
 def label(p, sid):
     for i, scene in enumerate(p["scenes"], 1):
         for j, shot in enumerate(scene["shots"], 1):
@@ -194,8 +212,10 @@ def size(p):
 
 def public(p):
     p = copy.deepcopy(p)
+    follow = followers(p)
     for _, s in shots(p):
         s["label"] = label(p, s["id"])
+        s["follows"] = s["id"] in follow
     return p
 
 

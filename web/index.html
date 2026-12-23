@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#10131d"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black"><link rel="manifest" href="app.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="icon-512.png">
 <title>Adatech AI Gen</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="app.css"></head><body>
 <aside>
  <div class="brand"><img class="logo" src="icon.png" alt=""><div><b>Adatech<br>AI Gen</b></div></div>
  <nav id="nav">
   <button data-go="dash"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>Dashboard</button>
   <button data-go="new"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 8v8M8 12h8"/></svg>New movie</button>
-  <button data-go="find"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5M11 8.5v5M8.5 11h5"/></svg>Find a story</button>
+  <button data-go="find"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5M11 8.5v5M8.5 11h5"/></svg>Stories</button>
   <button data-go="projects"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z" fill="currentColor"/></svg>Projects</button>
   <button data-go="queue"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h9"/></svg>Queue</button>
   <button data-go="setup"><svg viewBox="0 0 24 24"><path d="M12 3v11m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Setup</button>
@@ -16,7 +16,7 @@
  <button class="side-job" id="sideJob" data-go="queue" hidden></button>
  <div class="side-ver" id="ver"></div>
 </aside>
-<main id="main" tabindex="-1"></main>
+<main id="main" tabindex="-1"><p class="mut">Opening…</p></main>
 <dialog id="dlg"></dialog>
 <div id="toast" role="status"></div>
 <input type="file" id="picker" hidden>

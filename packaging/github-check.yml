@@ -1,0 +1,38 @@
+# Runs the tests on a real Mac and on Linux. It isn't switched on yet: move it to .github/workflows/check.yml and push.
+# GitHub accepts that only from a sign-in with the "workflow" permission:  gh auth refresh -s workflow
+name: Check
+on: [push, workflow_dispatch]
+permissions: {contents: read}
+jobs:
+  test:
+    strategy: {fail-fast: false, matrix: {os: [macos-26, ubuntu-24.04]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env: {ADATECH_DATA: "${{ github.workspace }}/.data"}
+    steps:
+      - uses: actions/checkout@v4
+      - name: First start, as a user would
+        run: cp packaging/unix/start.sh start.sh && chmod +x start.sh && ./start.sh --version
+      - name: Tests
+        run: |
+          PY="$ADATECH_DATA/runtime/venv/bin/python"
+          "$PY" -c "from studio import media; media.get_tools()"
+          export PATH="$ADATECH_DATA/bin:$PATH"
+          "$PY" -m unittest tests.test_app
+      - name: The picture and clip engine starts
+        run: |
+          "$ADATECH_DATA/runtime/venv/bin/python" - <<'P'
+          import os
+          from studio import services
+          from studio.config import PLATFORM, run
+          from studio.engines import vulkan
+          from studio.models import fetch
+          url, sha = services.SDCPP[PLATFORM]
+          to = vulkan.exe().parent
+          services._unzip(fetch(url, to.parent / "e.zip", lambda f, t: None, lambda: False, "engine", sha), to, services.Quiet(), "engine")
+          exe = next(to.rglob("sd-cli"))
+          exe.chmod(0o755)
+          r = run([exe, "--list-devices"], text=True, cwd=exe.parent, env={**os.environ, **{k: str(exe.parent) for k in vulkan._libs()}})
+          print(r.stdout, r.stderr)
+          assert r.returncode == 0
+          P

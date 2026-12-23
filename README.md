@@ -1,18 +1,63 @@
 # Adatech AI Gen
 
-Write one paragraph. The app writes the script, draws the pictures, turns them into clips with speech and sound, and puts the film together. It runs on your own Windows PC, on NVIDIA, AMD and Intel graphics cards with 8 GB or more.
+Write one paragraph. The app writes the script, draws the pictures, turns them into clips with speech and sound, and puts the film together. It runs on your own computer: Windows, Linux, a Mac with an M chip, or a server. Your phone can use it too. It works with NVIDIA, AMD and Intel graphics cards, best with 8 GB or more.
 
 ![The script, split into scenes and shots](docs/shots.png)
 
 ## Install
 
-1. Run `Adatech-AI-Gen-1.1.0-windows-setup.exe`.
+Get the file for your computer from [Releases](https://github.com/adamu3k/adatech-ai-gen/releases/latest).
+
+| Computer | File | Tested by the author |
+| --- | --- | --- |
+| Windows 10 and 11 | `windows-setup.exe`, or `windows-portable.zip` | Yes |
+| Linux, 64-bit Intel or AMD | `linux.tar.gz` | Yes, on Ubuntu 24.04, without a graphics card |
+| Server without a screen | `linux.tar.gz` | Yes, on Ubuntu 24.04, without a graphics card |
+| Mac with an M chip | `mac.zip` | **No.** There was no Mac to try it on |
+| Android phone or tablet | `android.apk` | Yes, on an Android 14 emulator |
+| iPhone and iPad | Nothing to install, see below | No |
+
+### Windows
+
+1. Run the setup file.
 2. Leave "Install the AI engines" ticked. For the video engine, read the two licences and tick the box.
 3. Open the app. It downloads everything else and shows the progress in **Setup**. You can close it during a download; it carries on next time.
 
 Nothing else needs to be installed. FreeVideo, ComfyUI and Ollama run in the background without windows of their own, and stop when you close the app. Windows may say the installer comes from an unknown publisher, because it isn't signed: choose **More info**, then **Run anyway**.
 
-![Setup on a PC with a Tesla T4](docs/setup.png)
+### Linux
+
+```sh
+tar -xzf Adatech-AI-Gen-*-linux.tar.gz
+cd Adatech-AI-Gen && ./start.sh
+```
+
+The first start fetches Python and the other parts into `~/.local/share/adatech-ai-gen`; nothing on the system changes. The app opens in your web browser. The Vulkan engine needs your card's normal driver and the packages `libvulkan1` and `libgomp1`. On an AMD BC-250 use Linux: it has no Windows graphics driver.
+
+### Server
+
+```sh
+./start.sh --server
+```
+
+It prints an address and a key. Open the address on any computer or phone and type the key. To keep it running, edit and install `adatech-ai-gen.service`; the steps are inside. Only your own network can reach it. For access from outside, use a private network such as Tailscale. `--allow-internet` opens it to everyone, so use that only behind HTTPS.
+
+### Mac
+
+Unzip the file and move the app to Applications. It has no Apple signature, so the first time macOS refuses: open **System Settings**, **Privacy & Security**, and choose **Open Anyway**. The first start takes a few minutes. Making pictures and clips needs macOS 26 or newer.
+
+### Phone
+
+1. On the computer, open **Settings** and turn on **Use it from your phone or another computer**.
+2. Android: install the APK and type the address, then the key. iPhone: scan the code with the camera, then choose **Share** and **Add to Home Screen**.
+
+The phone shows the same app: write stories, check pictures, follow the time left, watch and save films. The computer does the work and must stay on.
+
+![The app on a phone](docs/phone.png)
+
+## The engines
+
+![Setup with an AMD RX 5700](docs/setup.png)
 
 | Part | What it does | Download | Disk space |
 | --- | --- | --- | --- |
@@ -22,13 +67,16 @@ Nothing else needs to be installed. FreeVideo, ComfyUI and Ollama run in the bac
 | ComfyUI with FLUX.2 Klein | A second picture engine, and your own workflows | 15 GB | 22 GB |
 | Fast clips (LTX-2.5) | Faster clips with speech. Needs a free Hugging Face key | 40 GB | 38 GB |
 | Light video engine (FastH3 Trim) | Clips with speech on AMD, Tesla and older cards | 38 GB | 36 GB |
+| Vulkan engine (FLUX.2 Klein, FastWan 2.2) | Pictures and clips on cards the others leave out, and on Macs. No speech in the clips; Kokoro speaks, so lips don't match | 13 GB | 14 GB |
 
 Setup ticks what suits your card. You don't need all of it.
 
-### What the PC needs
+The video engine is only for Windows. On Linux, ComfyUI, Fast clips and the Light video engine need an NVIDIA card.
+
+### What the computer needs
 
 - 16 GB of memory (32 GB is clearly faster) and an SSD with 70 to 110 GB free.
-- For AI video, a card with 8 GB or more:
+- For AI video, a graphics card. **Setup** has a button that tests yours:
 
 | Card | Clip engines | How sure |
 | --- | --- | --- |
@@ -37,15 +85,22 @@ Setup ticks what suits your card. You don't need all of it.
 | GTX 10-series 8 GB, Tesla P4, P40, P100, V100 | Fast clips, Light video engine | Uses ComfyUI's build for older cards; slow, no published times found |
 | AMD RX 9000, 7000, 6000 | Fast clips, Light video engine | Others report both model families on the RX 9060 XT. RX 6000 is less certain. Needs Windows 11 |
 | Intel Arc | Fast clips, Light video engine | Least tested |
+| AMD RX 5700, RX 580 8 GB, Vega, PRO W5700, Tesla M40 and M60 | Vulkan engine | Others report its picture part working on an RX 5700. Clips there are untested |
+| AMD BC-250 (Linux) | Vulkan engine | Others report FLUX.2 Klein and Wan working on it |
+| Cards with 4 to 6 GB | Vulkan engine | **Tested here** on a GTX 1050 Ti with 4 GB: a picture in about 80 to 120 seconds, a 2-second clip at 640×384 in 99 seconds |
 
-The app's author has not run AI video on these cards. Server cards have no fan and no screen output: put a fan on them, keep another card or built-in graphics for the screen, and turn on Above 4G Decoding in the BIOS. With two cards, choose one in Setup.
-- On a weaker PC you can still write scripts, bring pictures from Gemini and make films from moving pictures.
+The author has run AI video only on that GTX 1050 Ti. If the app misjudges a card, choose how to use it under **Is your card treated wrongly?** in Setup. Server cards have no fan and no screen output: put a fan on them, keep another card or built-in graphics for the screen, and turn on Above 4G Decoding in the BIOS. With two cards, choose one in Setup.
+- Without a suitable card you can still write scripts, bring pictures from Gemini and make films from moving pictures.
 
-## Learn and find a story
+## Stories
 
-**Learn** has the steps, common questions and a guided tour. **Find a story** invents five stories about your subject, or searches old tales and Wikipedia. Only the words you type are sent to the site you search.
+- **Write mine:** type a title or a rough idea, choose the feeling and the ending, and the AI writes the whole story.
+- **Ready stories:** six samples, and a button that brings in more from African Storybook. Those may be adapted, also for money, if you name the writer; the app shows who that is.
+- **New ideas, Old tales, Wikipedia:** five invented stories, or a search. Only the words you type are sent to the site you search.
 
-![The Learn page](docs/learn.png)
+![Ready stories](docs/stories.png)
+
+**Learn** has the steps, common questions and a guided tour.
 
 ## How a film is made
 
@@ -67,16 +122,22 @@ In **Story**, copy the instructions into ChatGPT, Gemini or Claude and paste the
 
 ## How long it takes
 
-Clips are the slow part. With **Fast clips**, one person measured [11 minutes for 15 seconds](https://note.com/ai_creative_log/n/n002dde1f2312?hl=en) at about 1 megapixel on an RTX 3060 with 12 GB. By that measure a 2-minute film in Draft takes very roughly 30 minutes on that card, plus the pictures. Nobody has confirmed it on 8 GB.
+Clips are the slow part. **Fast clips** is the quickest engine with speech: one person measured [30 seconds of video in about 8 minutes](https://github.com/rio-ap/ltx25_8gbvram_msr_optimized) at 1152×640 on an RTX 5060 with 8 GB and 32 GB of memory. This app uses the same model files and settings, but hasn't been timed on that card. At that speed the clips of a 2-minute film take roughly half an hour.
 
-To keep to a time, set **Time for making clips**. Shots where people talk are animated first, and what doesn't fit becomes a moving picture.
+To go faster:
+
+- **Bring the pictures** from Gemini, so the card only makes clips.
+- Choose **Fewer pictures**: when the same people stay on screen, a shot starts from the last frame of the one before.
+- Set **Time for making clips**. Shots where people talk are animated first, and what doesn't fit becomes a moving picture.
+
+Every job shows its progress and time left, and each film shows when it will be ready. The first numbers are guesses; they get exact once your computer has made a few.
 
 With the video engine (FreeVideo) on an 8 GB card, people report about 8 to 13 minutes for a 10-second clip at 960×544, and 15 to 21 minutes at 1344×768. At 960×544, a 2-minute film is therefore an evening or a night, and a 20-minute film is several days. The app replaces its first guess with your own PC's speed after a few clips. Start with a 30-second film in Draft. When the card gets hotter than the limit in Settings (82 °C), the app lets it rest between clips.
 
 ## Your files
 
-- Movies: `Videos\Adatech AI Gen`, one folder each. Deleted movies go to `.trash` there.
-- Engines, settings and logs: `%LOCALAPPDATA%\Adatech AI Gen`. Engines can go on another disk; choose it in Setup before you install.
+- Movies: `Adatech AI Gen` in your Videos folder (Movies on a Mac), one folder each. Deleted movies go to `.trash` there.
+- Engines, settings and logs: `%LOCALAPPDATA%\Adatech AI Gen` on Windows, `~/.local/share/adatech-ai-gen` on Linux, `~/Library/Application Support/Adatech AI Gen` on a Mac. Engines can go on another disk; choose it in Setup before you install.
 - API keys are saved as plain text in `settings.json` in that folder.
 
 ## Run or build from source
@@ -86,8 +147,10 @@ pip install -r requirements.txt
 python app.py
 python -m unittest tests.test_app      # pretend engines, no graphics card needed
 pip install pyinstaller
-python build.py                        # needs Inno Setup for the installer
+python build.py                        # Windows, Linux and Mac files; needs Inno Setup for the installer
 ```
+
+The Android app is in `mobile/android`, with its own `build.py`.
 
 `7zr.exe` in `tools` unpacks ComfyUI. Running from source needs ffmpeg on the PATH.
 

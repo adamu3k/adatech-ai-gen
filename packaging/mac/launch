@@ -1,0 +1,12 @@
+#!/bin/sh
+# What macOS runs when the app is opened. Messages go to a log, and problems to a dialog.
+HERE=$(cd "$(dirname "$0")/../Resources/app" && pwd)
+DATA="$HOME/Library/Application Support/Adatech AI Gen"
+mkdir -p "$DATA/logs"
+LOG="$DATA/logs/start.log"
+if [ ! -f "$DATA/runtime/ready" ]; then
+  osascript -e 'display notification "The first start takes a few minutes. The window opens by itself." with title "Setting up Adatech AI Gen"' >/dev/null 2>&1 || true
+fi
+"$HERE/start.sh" >"$LOG" 2>&1 && exit 0
+osascript -e 'on run a' -e 'display dialog "Adatech AI Gen could not start." & return & return & (item 1 of a) buttons {"OK"} default button 1 with icon caution' -e 'end run' "$(tail -n 4 "$LOG")" >/dev/null 2>&1
+exit 1

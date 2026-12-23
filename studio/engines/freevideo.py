@@ -107,7 +107,7 @@ def _run(spec, ctx):
         g = job.get("progress") or {}
         left = g.get("remaining_seconds")
         ctx.progress(g.get("fraction"), (g.get("phase") or state or "").replace("_", " ").capitalize()
-                     + (f", about {max(1, round(left / 60))} min left" if isinstance(left, (int, float)) else ""))
+                     , left if isinstance(left, (int, float)) else None)
 
 
 def _save(url, out):

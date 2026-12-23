@@ -1,0 +1,16 @@
+# Keeps the app running on a Linux server. Change the folder and the user, then:
+#   sudo cp adatech-ai-gen.service /etc/systemd/system/ && sudo systemctl enable --now adatech-ai-gen
+#   journalctl -u adatech-ai-gen      shows the address and the key
+[Unit]
+Description=Adatech AI Gen
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=adatech
+ExecStart=/opt/Adatech-AI-Gen/start.sh --server
+Restart=on-failure
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

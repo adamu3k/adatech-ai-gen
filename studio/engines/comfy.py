@@ -1,6 +1,10 @@
 """ComfyUI: builds the official Klein / Z-Image / MiniMax H3 graphs, or runs a workflow the user exported."""
+import base64
 import json
 import os
+import socket
+import struct
+import threading
 import time
 import urllib.parse
 import uuid
@@ -148,7 +152,7 @@ def ltx(prompt, picture, w, h, seconds, seed):
                 name + "split": node("LTXVSeparateAVLatent", av_latent=[name + "run", 0])}
     return {"unet": node("UNETLoader", unet_name="ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", weight_dtype="default"),
             "clip": node("CLIPLoader", clip_name="gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", type="ltxv", device="default"),
-            "vae": node("VAELoader", vae_name="ltx-2.5-video-vae-bf16.safetensors"),
+            "vae": node("VAELoader", vae_name="ltx-2.5-video-vae-conv-bf16.safetensors"),
             "avae": node("VAELoader", vae_name="ltx-2.5-audio-vae-bf16.safetensors"),
             "up": node("LatentUpscaleModelLoader", model_name="ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"),
             "img": node("LoadImage", image=picture), "first": node("LTXVPreprocess", image=["img", 0], img_compression=18),
@@ -215,7 +219,126 @@ def missing(graph):
     return ""
 
 
+# ---- progress: ComfyUI reports every step over a web socket --------------------------------------------------------
+
+LIVE = {}               # job -> {"done": finished parts, "now": the part at work, "step": (n, of)}
+_ear = None
+WORK = {"SamplerCustomAdvanced": 60, "KSampler": 60, "KSamplerAdvanced": 60, "VAEDecodeTiled": 14, "VAEDecode": 6, "CLIPTextEncode": 5,
+        "MiniMaxH3ImageToVideo": 8, "UNETLoader": 2, "CLIPLoader": 2, "LTXVAudioVAEDecode": 1, "SaveVideo": 2}
+WORDS = {"CLIPTextEncode": "Reading the prompt", "MiniMaxH3ImageToVideo": "Reading the prompt", "VAEDecodeTiled": "Finishing the frames",
+         "VAEDecode": "Finishing the picture", "SaveVideo": "Saving the clip", "CreateVideo": "Saving the clip"}
+
+
+def heard(text):
+    """Keep what one message says about a job."""
+    try:
+        m = json.loads(text)
+        kind, d = m["type"], m["data"]
+        if not isinstance(d, dict) or not d.get("prompt_id"):
+            return
+    except (ValueError, KeyError, TypeError):
+        return
+    v = LIVE.setdefault(d["prompt_id"], {"done": set(), "now": "", "step": None})
+    while len(LIVE) > 20:
+        LIVE.pop(next(iter(LIVE)))
+    if kind == "executing" and d.get("node"):
+        if v["now"] and v["now"] != d["node"]:
+            v["done"].add(v["now"])
+        v["now"], v["step"] = str(d["node"]), None
+    elif kind == "execution_cached":
+        v["done"].update(map(str, d.get("nodes") or []))
+    elif kind == "executed" and d.get("node"):
+        v["done"].add(str(d["node"]))
+    elif kind == "progress" and d.get("max"):
+        v["now"], v["step"] = str(d.get("node") or v["now"]), (d["value"], d["max"])
+    elif kind == "progress_state":
+        for n, x in (d.get("nodes") or {}).items():
+            if x.get("state") == "finished":
+                v["done"].add(str(n))
+            elif x.get("state") == "running" and x.get("max", 0) > 1:
+                v["now"], v["step"] = str(n), (x["value"], x["max"])
+
+
+def far(graph, live):
+    """(fraction, words) for a job, weighing each part by how long it usually takes."""
+    weigh = {n: WORK.get(x["class_type"], 0.3) for n, x in graph.items()}
+    done = sum(w for n, w in weigh.items() if n in live["done"])
+    now, step = live["now"], live["step"]
+    kind = graph.get(now, {}).get("class_type", "")
+    if step and now not in live["done"]:
+        done += weigh.get(now, 0) * step[0] / step[1]
+    text = WORDS.get(kind, "")
+    if kind.startswith(("Sampler", "KSampler")):
+        text = f"Step {min(int(step[0]) + 1, int(step[1]))} of {int(step[1])}" if step else "Loading the model"
+        rounds = [n for n, x in graph.items() if x["class_type"] == kind]
+        if len(rounds) > 1 and now in rounds:
+            text += f", round {rounds.index(now) + 1} of {len(rounds)}"
+    return min(0.99, done / (sum(weigh.values()) or 1)), text or "Getting ready"
+
+
+def _exactly(s, n):
+    out = b""
+    while len(out) < n:
+        b = s.recv(n - len(out))
+        if not b:
+            raise OSError("closed")
+        out += b
+    return out
+
+
+def _listen(url):
+    global _ear
+    try:
+        at = urllib.parse.urlsplit(url)
+        with socket.create_connection((at.hostname, at.port or 80), timeout=10) as s:
+            key = base64.b64encode(os.urandom(16)).decode()
+            s.sendall(f"GET /ws?clientId={CLIENT} HTTP/1.1\r\nHost: {at.netloc}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += _exactly(s, 1)
+            if b" 101 " not in head.split(b"\r\n")[0]:
+                return
+            _ear["ready"].set()
+            s.settimeout(None)
+            parts = b""
+            while True:
+                a, b = _exactly(s, 2)
+                n = b & 127
+                n = struct.unpack(">H", _exactly(s, 2))[0] if n == 126 else struct.unpack(">Q", _exactly(s, 8))[0] if n == 127 else n
+                data, op = _exactly(s, n), a & 15
+                if op == 8:
+                    return
+                if op == 9:             # answer a ping, or it hangs up
+                    mask = os.urandom(4)
+                    s.sendall(bytes([0x8A, 0x80 | n]) + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(data)))
+                elif op in (0, 1, 2):
+                    parts = data if op else parts + data
+                    if op:
+                        text = op == 1
+                    if a & 128 and text:
+                        heard(parts.decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        pass
+    finally:
+        _ear["ready"].set()
+        _ear = None
+
+
+def listen():
+    """Start listening if nobody is. Without it films are still made; only the progress is a guess."""
+    global _ear
+    if _ear is None:
+        _ear = {"ready": threading.Event()}
+        threading.Thread(target=_listen, args=(base(),), name="comfy-progress", daemon=True).start()
+        ear = _ear
+        if ear:
+            ear["ready"].wait(5)
+
+
 def _run(graph, ctx, kinds):
+    listen()
+    parts = {}
     pid = ctx.ext.get("comfy")
     if pid:
         try:
@@ -226,7 +349,7 @@ def _run(graph, ctx, kinds):
         except HttpError:
             pid = None
     if not pid:
-        graph = graph()
+        graph = parts = graph()
         problem = missing(graph)
         if problem:
             raise StudioError(problem)
@@ -267,8 +390,10 @@ def _run(graph, ctx, kinds):
                         if isinstance(f, dict) and str(f.get("filename", "")).lower().endswith(kinds):
                             return f
             raise StudioError("ComfyUI finished, but the workflow saved no file. Add a Save node.")
-        ctx.progress(None, f"ComfyUI is working, {int(time.time() - began)} s")
-        time.sleep(1.5)
+        listen()
+        now = LIVE.get(pid)
+        ctx.progress(*(far(parts, now) if now and parts else (None, f"Working, {int(time.time() - began)} s")))
+        time.sleep(1)
 
 
 def _save(f, out):
