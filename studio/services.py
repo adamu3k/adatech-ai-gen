@@ -24,9 +24,14 @@ FV_COMMIT = "c76e224e12ef01ef78be963da2d55932f5675609"          # release 0.7.6
 FV_ZIP = f"https://github.com/FlashML-org/FreeVideo/archive/{FV_COMMIT}.zip"
 COMFY = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.49.0/"
 COMFY_FILES = {"new": ("ComfyUI_windows_portable_nvidia.7z", "e9b0c0ca2cb171082f814489e106e377aaa20034aa3a9acb3ffd32667e95405d"),
-               "old": ("ComfyUI_windows_portable_nvidia_cu126.7z", "5ee30187506bd2414dc83d8cc5d48002aa91b93d04f2bba8a2a40df2339ffc9c")}
+               "old": ("ComfyUI_windows_portable_nvidia_cu126.7z", "5ee30187506bd2414dc83d8cc5d48002aa91b93d04f2bba8a2a40df2339ffc9c"),
+               "amd": ("ComfyUI_windows_portable_amd.7z", "3bc31e33469ad9872cda1b7bd1be7ee05f462135dc1014ca5217dcad5f8e4cef"),
+               "intel": ("ComfyUI_windows_portable_intel.7z", "93844b395fbb93b2c13473634c15ebcffcbc29302cc4fb217543922c355ff68c")}
 OLLAMA = ("https://github.com/ollama/ollama/releases/download/v0.40.25/ollama-windows-amd64.zip",
           "200af8fb0c11526e1f35fff6302edd18908e571da77d30a228eeed49a73b0ec1")
+OLLAMA_AMD = ("https://github.com/ollama/ollama/releases/download/v0.40.25/ollama-windows-amd64-rocm.zip",
+              "454aafac3ede86b169ba262ca9e845991fd2e3830cfe83e3e7e54f5902dca9bf")
+SEVENZIP = ("https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe", "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc")
 LICENSES = [["MiniMax H3 community licence", "https://huggingface.co/OpenVDN/vdn-minimax-h3/blob/751739ee5b9e3ac802dca5d5111075fdaeb47885/LICENSE"],
             ["NVIDIA CUDA licence", "https://docs.nvidia.com/cuda/eula/index.html"]]
 
@@ -188,8 +193,25 @@ def comfy_installed():
     return bool(root and _comfy_python(root))
 
 
+def pack_ready(key):
+    return next(p for p in models.pack_status() if p["id"] == key)["ready"]
+
+
 def klein_ready():
-    return next(p for p in models.pack_status() if p["id"] == "klein")["ready"]
+    return pack_ready("klein")
+
+
+def clips_ready():
+    """Whether anything here can already make AI clips."""
+    s = settings()
+    return fv_installed() or bool(freevideo.status().get("running")) or (comfy_installed() and (pack_ready("ltx") or pack_ready("fasth3"))) \
+        or (s["comfy_video_model"] == "custom" and bool(s["comfy_video_workflow"]))
+
+
+def comfy_build(gpu):
+    if gpu and gpu.get("vendor") in ("amd", "intel") and gpu.get("tier") == "comfy":
+        return gpu["vendor"]
+    return "new" if gpu and gpu["compute"] >= 7.5 else "old"
 
 
 def ollama_exe():
@@ -301,7 +323,7 @@ def start_freevideo(ctx=Quiet()):
             log = _fresh_log("freevideo")
             _running["freevideo"] = _spawn(
                 [python, "-B", "-X", "utf8", host, source, root, engines_dir() / "FreeVideo-files", port], root,
-                {"FREEVIDEO_HOME": str(root), "FREEVIDEO_NO_BROWSER": "1", "PYTHONUTF8": "1"}, log, stdin=subprocess.PIPE)
+                {"FREEVIDEO_HOME": str(root), "FREEVIDEO_NO_BROWSER": "1", "PYTHONUTF8": "1", **hardware.card_env()}, log, stdin=subprocess.PIPE)
     log = logs() / "freevideo.log"
 
     def up():
@@ -333,8 +355,10 @@ def start_comfy(ctx=Quiet()):
             port, log = _port(8640), _fresh_log("comfyui")
             save_settings({"comfy_url": f"http://127.0.0.1:{port}"})
             gpu = hardware.report()["gpu"]
+            if gpu and gpu.get("vendor") != "nvidia" and gpu.get("tier") == "light":       # built-in graphics can't help
+                gpu = None
             _running["comfy"] = _spawn([python, "-s", "main.py", "--port", port, "--disable-auto-launch", *([] if gpu else ["--cpu"])],
-                                       root, {"PYTHONUTF8": "1"}, log, stdin=subprocess.DEVNULL)
+                                       root, {"PYTHONUTF8": "1", **hardware.card_env()}, log, stdin=subprocess.DEVNULL)
     _wait("comfy", lambda: comfy.status().get("running"), log, ctx, "ComfyUI", 300)
 
 
@@ -349,7 +373,7 @@ def start_ollama(ctx=Quiet()):
         if "ollama" not in _running:
             port, log = _port(11434), _fresh_log("ollama")
             env = {"OLLAMA_HOST": f"127.0.0.1:{port}", "OLLAMA_FLASH_ATTENTION": "1", "OLLAMA_KV_CACHE_TYPE": "q8_0",
-                   "OLLAMA_MAX_LOADED_MODELS": "1", "OLLAMA_NUM_PARALLEL": "1"}
+                   "OLLAMA_MAX_LOADED_MODELS": "1", "OLLAMA_NUM_PARALLEL": "1", **hardware.card_env()}
             if engines_dir() in exe.parents:
                 env["OLLAMA_MODELS"] = str(engines_dir() / "Ollama-models")
             save_settings({"ollama_url": f"http://127.0.0.1:{port}"})
@@ -375,11 +399,18 @@ def components():
     tags = llm.ollama_models()
     model = hw["director_model"]
     has_model = bool(tags) or (tags is None and ollama_exe() is not None and settings()["director_ready"])
-    fv_why = "" if hw["level"] == "full" else "Needs an NVIDIA RTX 30-series card or newer with 8 GB."
+    fv_why = "" if hw["level"] == "full" else "Needs an NVIDIA RTX 30-series card or newer with 8 GB. Your card uses the lighter engine below instead." if hw["level"] == "comfy" \
+        else "Needs an NVIDIA RTX 30-series card or newer with 8 GB."
     if not fv_why and hw["ram_gb"] < 15:
         fv_why = f"Needs 16 GB of memory; this computer has {hw['ram_gb']:.0f} GB."
     if not fv_why and int((hw["gpu"]["driver"] or "0").split(".")[0] or 0) < 580:
         fv_why = f"Update the NVIDIA driver first: version 580 or newer is needed, this one is {hw['gpu']['driver']}."
+    amd = bool(hw["gpu"]) and hw["gpu"].get("vendor") == "amd"
+    can = hw["level"] in ("full", "comfy")
+    small = "" if can else "Needs a card with 8 GB: NVIDIA GTX 10-series, Tesla P4 or newer, AMD RX 6000 or newer, or Intel Arc."
+    if can and hw["ram_gb"] < 15:
+        small = f"Needs 16 GB of memory; this computer has {hw['ram_gb']:.0f} GB."
+    core = 0 if comfy_installed() else 8            # ComfyUI itself, when it isn't there yet
     rows = [
         {"id": "ollama", "name": "AI Director", "what": f"Writes the script, scenes and prompts on this computer (Ollama with {model})",
          "download_gb": 8.4 if vram_big(hw) else 5.2, "disk_gb": 13 if vram_big(hw) else 9, "ready": has_model, "why": ""},
@@ -389,13 +420,24 @@ def components():
          "download_gb": 64, "disk_gb": 74, "ready": fv_installed(), "why": fv_why, "license": True},
         {"id": "comfy", "name": "ComfyUI", "what": "Extra picture engine with FLUX.2 Klein; also runs your own workflows",
          "download_gb": 14.6, "disk_gb": 22, "ready": comfy_installed() and klein_ready(),
-         "why": "" if hw["level"] == "full" else "Its picture model needs an 8 GB RTX card."}]
+         "why": "" if can else "Its picture model needs a card with 8 GB."},
+        {"id": "ltx", "name": "Fast clips", "what": "LTX-2.5 with speech and sound. Usually much faster than MiniMax H3; best with 12 GB or more",
+         "download_gb": 39.7, "disk_gb": 38 + core, "ready": comfy_installed() and pack_ready("ltx"), "why": small, "key": True,
+         "pick": bool(settings()["hf_key"])},
+        {"id": "fasth3", "name": "Light video engine", "what": "FastH3, a smaller MiniMax H3 for AMD, Tesla and older cards. Video with speech and sound",
+         "download_gb": 38.0, "disk_gb": 36 + core, "ready": comfy_installed() and pack_ready("fasth3"), "why": small, "license": True,
+         "pick": hw["level"] == "comfy"}]
     own = {"ollama": "Ollama", "freevideo": "FreeVideo", "comfy": "ComfyUI"}
+    ours_comfy = bool(comfy_root()) and engines_dir() in comfy_root().parents
     for r in rows:
-        r["own"] = r["id"] in own and (engines_dir() / own[r["id"]]).exists()       # only what this app installed can be removed here
+        r["own"] = r["ready"] and ours_comfy if r["id"] in ("ltx", "fasth3") else r["id"] in own and (engines_dir() / own[r["id"]]).exists()       # only what this app installed can be removed here
         if not on_windows and r["id"] != "kokoro" and not r["ready"]:
             r["why"] = "The automatic setup is for Windows. Install it yourself and the app will find it."
         r["possible"] = not r["why"]
+        r.setdefault("pick", True)
+        r["pick"] = r["pick"] and r["possible"]
+    if amd:
+        rows[0]["download_gb"] += 0.4
     d = engines_dir()
     return {"components": rows, "folder": str(d), "free_gb": round(_free_gb(d), 1), "hardware": hw, "licenses": LICENSES,
             "drives": _drives()}
@@ -434,7 +476,7 @@ def move_to_drive(letter):
 def auto_parts(license_ok):
     """Everything this computer can use. When its usual disk is too small, the engines go to the roomiest other disk."""
     v = components()
-    rows = [c for c in v["components"] if c["possible"] and not c["ready"] and (license_ok or not c.get("license"))]
+    rows = [c for c in v["components"] if c["pick"] and not c["ready"] and (license_ok or not c.get("license"))]
     need = sum(c["disk_gb"] for c in rows)
     roomy = max(v["drives"], key=lambda d: d["free_gb"], default=None)
     if rows and need > v["free_gb"] and roomy and roomy["free_gb"] > max(need, v["free_gb"]):
@@ -445,13 +487,18 @@ def auto_parts(license_ok):
     return [c["id"] for c in rows]
 
 
+def _unpacker(ctx):
+    tool = BASE / "tools" / "7zr.exe"
+    return tool if tool.is_file() else fetch(SEVENZIP[0], engines_dir() / "downloads" / "7zr.exe", ctx.progress, ctx.cancelled, "the unpacking tool", SEVENZIP[1])
+
+
 def _unzip(archive, target, ctx, name):
     """Unpack into a new folder first, so a stopped unpack never looks finished."""
     tmp = target.with_name(target.name + ".unpacking")
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     if archive.suffix == ".7z":
-        tool = BASE / "tools" / "7zr.exe"
+        tool = _unpacker(ctx)
         p = _spawn([tool, "x", "-y", "-bsp1", f"-o{tmp}", archive], tmp, log=_fresh_log("unpack"), stdin=subprocess.DEVNULL)
         while p.poll() is None:
             if ctx.cancelled():
@@ -497,25 +544,36 @@ def install_ollama(ctx):
         z = fetch(OLLAMA[0], d / "downloads" / "ollama.zip", lambda f, t: ctx.progress(f * 0.4, t), ctx.cancelled, "Ollama", OLLAMA[1])
         _unzip(z, d / "Ollama", ctx, "Ollama")
         z.unlink()
+        gpu = hardware.report()["gpu"]
+        if gpu and gpu.get("vendor") == "amd" and gpu.get("tier") == "comfy":
+            z = fetch(OLLAMA_AMD[0], d / "downloads" / "ollama-amd.zip", lambda f, t: ctx.progress(f * 0.4, t), ctx.cancelled, "Ollama for AMD", OLLAMA_AMD[1])
+            with zipfile.ZipFile(z) as extra:
+                extra.extractall(d / "Ollama")
+            z.unlink()
     start_ollama(ctx)
     if not llm.ollama_models():
         llm.pull(hardware.report()["director_model"], ctx)
     save_settings({"director_ready": True})
 
 
-def install_comfy(ctx):
+def install_comfy(ctx, pack="klein"):
+    """ComfyUI built for this card, and then one set of models."""
     d = engines_dir()
     if not comfy_installed():
         _need(8, "ComfyUI")
         gpu = hardware.report()["gpu"]
-        name, sha = COMFY_FILES["new" if gpu and gpu["compute"] >= 7.5 else "old"]
+        name, sha = COMFY_FILES[comfy_build(gpu)]
         z = fetch(COMFY + name, d / "downloads" / name, lambda f, t: ctx.progress(f * 0.15, t), ctx.cancelled, "ComfyUI", sha)
         _unzip(z, d / "ComfyUI", ctx, "ComfyUI")
         z.unlink()
     save_settings({"comfy_dir": str(comfy_root())})
-    if hardware.report()["level"] == "full":
-        _need(14, "The picture model")
-        models.get_pack("klein", lambda f, t: ctx.progress(0.15 + f * 0.85, t), ctx.cancelled)
+    if hardware.report()["level"] in ("full", "comfy") and not pack_ready(pack):
+        if pack == "ltx" and not settings()["hf_key"]:
+            raise StudioError("Save your Hugging Face key in Setup first. LTX-2.5 can't be downloaded without one.")
+        if pack == "fasth3" and not settings()["h3_license_ok"]:
+            raise StudioError("Read and accept the model licence in Setup first.")
+        _need(14 if pack == "klein" else 38, "This model")
+        models.get_pack(pack, lambda f, t: ctx.progress(0.15 + f * 0.85, t), ctx.cancelled)
 
 
 def install_freevideo(ctx):
@@ -538,7 +596,7 @@ def install_freevideo(ctx):
     root, log = d / "FreeVideo", _fresh_log("freevideo-setup")
     cmd = ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", src / "setup.ps1", "--root", root,
            "--yes", "--accept-model-license", "--no-launch", "--plain", "--image-model", "--image-choice", "qwen"]
-    env = {"FREEVIDEO_HOME": str(root), "FREEVIDEO_UI_EVENTS": "1", "NO_COLOR": "1", "PYTHONUTF8": "1"}
+    env = {"FREEVIDEO_HOME": str(root), "FREEVIDEO_UI_EVENTS": "1", "NO_COLOR": "1", "PYTHONUTF8": "1", **hardware.card_env()}
     curl = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "curl.exe"
     if curl.is_file():              # its setup stops when the computer has two curl.exe, as with Git for Windows
         env["FREEVIDEO_CURL"] = str(curl)
@@ -612,6 +670,11 @@ def _why(lines):
 
 def uninstall(what):
     """Removes only what this app installed, inside its own engines folder."""
+    if what in ("ltx", "fasth3"):
+        stop("comfy")
+        for rel, _, _ in models.PACKS[what][2]:
+            (models.models_dir() / rel).unlink(missing_ok=True)
+        return
     names = {"freevideo": ["FreeVideo", fv_source().name], "comfy": ["ComfyUI"], "ollama": ["Ollama", "Ollama-models"]}.get(what)
     if not names:
         raise StudioError("That can't be removed here.")

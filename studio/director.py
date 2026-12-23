@@ -364,6 +364,33 @@ def video_prompt(p, scene, shot, refs=(), voice_ids=()):
             + "\n".join(keep) + f"\n\ndetailed_description:\n{_text(body, 4000)}\n\noverall_soundscape: {sound}\n\nnon_diegetic_music: N/A")
 
 
+def ltx_prompt(p, scene, shot):
+    """LTX-2.5 wants one flowing paragraph in the present tense, with spoken words in quotation marks."""
+    if shot["video_prompt"].strip():
+        return shot["video_prompt"].strip()
+    o, people = p["options"], [c for c in p["characters"] if c["id"] in shot["characters"]]
+    chars = {c["id"]: c for c in people}
+    cam = {"static": "The camera stays still.", "gentle handheld": "The camera is handheld and moves very slightly.",
+           "tracking": "The camera slowly follows the movement."}.get(shot["camera"], f"The camera makes a {shot['camera']}.")
+    out = [f"{style_text(o).split(',')[0]}, {shot['framing']}, {scene['time']}. The video begins on the given picture and keeps its people, faces, clothes, place and light.",
+           dot(shot["picture"]), dot(shot["action"])]
+    for x in shot["lines"]:
+        c = chars.get(x["speaker"])
+        if not c:
+            continue
+        who = c["tag"][:1].upper() + c["tag"][1:]
+        if o["sound"] == "model":
+            sound = c["voice"] or f"natural {c['gender']}"
+            out.append(f"{who} speaks{' in a ' + x['emotion'].lower() + ' way' if x['emotion'] else ''}, voice: {sound.rstrip('.')}"
+                       + (f", {o['accent']} accent" if o["accent"] else "") + f", in {o['language']}: \"{x['text']}\"")
+        else:
+            out.append(f"{who} talks with natural mouth movement.")
+    if shot["lines"]:
+        out.append("Only the person speaking moves their lips.")
+    out += [cam, f"Sound: {dot(shot['sound'] or 'quiet natural room tone')} No music.", "One continuous shot without cuts, subtitles or text on screen."]
+    return " ".join(x for x in out if x)
+
+
 def screenplay(p):
     """The script as people read it."""
     name = {c["id"]: c["name"] for c in p["characters"]}

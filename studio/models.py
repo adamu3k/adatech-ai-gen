@@ -23,12 +23,29 @@ H3 = [
     ("vae/minimax_h3_video_vae_int8_convrot.safetensors", HF + "Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors", 2811065184),
     ("vae/minimax_h3_audio_vae_fp32.safetensors", HF + "Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors", 605254808),
     ("loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", HF + "lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", 0)]
-PACKS = {"klein": ("FLUX.2 Klein 4B: pictures, keeps faces the same", 12.5, KLEIN),
+# Video that comes with speech and sound, in the format ComfyUI streams best from memory to a small card
+LTX_PAGE = HF + "Lightricks/LTX-2.5"
+_L = LTX_PAGE + "/resolve/69ecadd4932572caf956135d41cbcdbd697aa442/"
+LTX = [
+    ("diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", _L + "diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", "c4279eeff115cbeaca494bd2183e7d768c38fe85a184dc6afbb7159157c44334"),
+    ("text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", _L + "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", "6ce688a0aa98a5fa36a9f1e6c3f42152a498cc2b53ee8c15674c64244f91487f"),
+    ("vae/ltx-2.5-video-vae-bf16.safetensors", _L + "vae/ltx-2.5-video-vae-bf16.safetensors", "847e14ca7f3355debca0cea4eaa24ac0fbcdf0061da054ac89ca638a869ddba3"),
+    ("vae/ltx-2.5-audio-vae-bf16.safetensors", _L + "vae/ltx-2.5-audio-vae-bf16.safetensors", "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5"),
+    ("latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors", _L + "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors", "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8")]
+_F = HF + "FastVideo/FastVideo-FastH3-Trim-Comfy/resolve/e7a92a67f10554631b7405e66a77c8d9df55cc2f/"
+FASTH3 = [
+    ("diffusion_models/fastvideo_fasth3_trim_8step_int8_convrot.safetensors", _F + "diffusion_models/fastvideo_fasth3_trim_8step_int8_convrot.safetensors", "ff6e40bc592f7362ea0d7bfcf4e0402bb2c26376d9d1bd4fffb047a5203c2153"),
+    ("text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", _F + "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6"),
+    ("vae/minimax_h3_video_vae_int8_convrot.safetensors", _F + "vae/minimax_h3_video_vae_int8_convrot.safetensors", "52a2c8c73583c86e4f41cdcce3a6ad0ea562987bc0bf3d60a0cef5f5c8e60c0e"),
+    ("vae/minimax_h3_audio_vae_fp32.safetensors", _F + "vae/minimax_h3_audio_vae_fp32.safetensors", "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48")]
+PACKS = {"ltx": ("LTX-2.5: fast video with speech and sound", 39.7, LTX),
+         "fasth3": ("FastH3 Trim: a lighter MiniMax H3", 38.0, FASTH3),
+         "klein": ("FLUX.2 Klein 4B: pictures, keeps faces the same", 12.5, KLEIN),
          "zimage": ("Z-Image Turbo: very realistic pictures, no face references", 14.6, ZIMAGE),
          "h3": ("MiniMax H3: video with speech and sound", 41.0, H3)}
 
 
-def fetch(url, target, progress=lambda f, t: None, cancelled=lambda: False, name=None, sha256=None):
+def fetch(url, target, progress=lambda f, t: None, cancelled=lambda: False, name=None, sha256=None, key=""):
     target = Path(target)
     name = name or target.name
     if target.is_file():
@@ -39,6 +56,8 @@ def fetch(url, target, progress=lambda f, t: None, cancelled=lambda: False, name
     while True:
         have = part.stat().st_size if part.exists() else 0
         req = urllib.request.Request(url, headers={"User-Agent": "adatech-ai-gen", **({"Range": f"bytes={have}-"} if have else {})})
+        if key:                     # unredirected: the key goes to Hugging Face only, never on to its file servers
+            req.add_unredirected_header("Authorization", "Bearer " + key)
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 if have and r.status != 206:
@@ -60,6 +79,9 @@ def fetch(url, target, progress=lambda f, t: None, cancelled=lambda: False, name
         except urllib.error.HTTPError as e:
             if e.code == 416 and have:              # the part file was already complete
                 break
+            if e.code in (401, 403) and url.startswith(LTX_PAGE):
+                raise StudioError("Hugging Face didn't allow the LTX-2.5 download. Sign in there, accept the terms on the LTX-2.5 page, "
+                                  "then check the key you saved in Setup.") from None
             raise StudioError(f"{name} can't be downloaded (HTTP {e.code}). {url}") from None
         except (OSError, urllib.error.URLError) as e:
             failures += 1
@@ -103,5 +125,6 @@ def pack_status():
 
 def get_pack(key, progress, cancelled):
     root, files = models_dir(), PACKS[key][2]
-    for i, (rel, url, _) in enumerate(files):
-        fetch(url, root / rel, lambda f, t, i=i: progress((i + f) / len(files), t), cancelled)
+    for i, (rel, url, sha) in enumerate(files):
+        fetch(url, root / rel, lambda f, t, i=i: progress((i + f) / len(files), t), cancelled,
+              sha256=sha if isinstance(sha, str) else None, key=settings()["hf_key"] if key == "ltx" else "")

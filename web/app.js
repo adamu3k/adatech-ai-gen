@@ -3,6 +3,7 @@ const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [..
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const S = {page: "dash", pid: "", tab: "scenes", state: null, view: null, choices: null, settings: null, engines: null, setup: null, prompts: null, sel: "", draft: {}, html: ""};
 const STAGES = {new: "New", script: "Writing", review_script: "Check the script", images: "Drawing", gemini: "Needs pictures", review_images: "Check the pictures", clips: "Making clips", film: "Editing", done: "Finished", stuck: "Needs you"};
+const KINDS = ["ollama", "freevideo", "comfy", "kokoro", "ltx", "fasth3"];
 const main = $("#main"), dlg = $("#dlg");
 
 async function api(name, body = {}) {
@@ -45,11 +46,11 @@ function projectCards(rows) {
 function setupBanner() {
   const e = S.engines;
   if (!e) return "";
-  const busy = S.state.jobs.find(j => live(j) && ["ollama", "freevideo", "comfy", "kokoro"].includes(j.kind));
+  const busy = S.state.jobs.find(j => live(j) && KINDS.includes(j.kind));
   if (busy) return `<div class="notice"><div class="grow"><b>${esc(busy.title)}</b><div class="small mut">${esc(busy.note)}</div>${bar(busy)}</div><button class="sm" data-go="setup">Open Setup</button></div>`;
   const s = S.settings, need = [];
   if (s && s.director === "ollama" && !e.ollama.models.length && !e.ollama.installed) need.push("the AI director");
-  if (e.hardware.level === "full" && !e.freevideo.installed && !e.freevideo.running && !e.comfy.running) need.push("the video engine");
+  if (/full|comfy/.test(e.hardware.level) && !e.clips) need.push("the video engine");
   if (!need.length) return "";
   return `<div class="notice"><div class="grow"><b>Finish setting up</b><div class="small mut">Not installed yet: ${need.join(" and ")}.</div></div><button class="acc" data-go="setup">Install everything</button></div>`;
 }
@@ -57,7 +58,8 @@ const pages = {
   dash() {
     const st = S.state, jobs = st.jobs.filter(j => j.status === "running");
     return `${setupBanner()}<div class="hero"><h1>What's your movie about?</h1><textarea id="quick" aria-label="Your story" placeholder="Emeka loses his job. His girlfriend Linda leaves him for a rich chief, not knowing the house she lives in is in Emeka's name...">${esc(S.draft.story)}</textarea>
-     <div class="row" style="margin-top:12px"><button class="acc big" data-do="quick">Continue</button></div></div>
+     <div class="row" style="margin-top:12px"><button class="acc big" data-do="quick">Continue</button><button class="big ghost" data-go="find">Find a story</button></div></div>
+     ${st.projects.length ? "" : `<div class="notice"><div class="grow"><b>New here?</b><div class="small mut">A one-minute tour shows where everything is.</div></div><button data-do="tour">Show me around</button><button class="ghost" data-go="learn">Read the steps</button></div>`}
      ${jobs.length ? `<div class="card"><h2>Working now</h2>${jobs.map(jobRow).join("")}</div>` : ""}
      <div class="head" style="margin-bottom:12px"><h2 style="margin:0">Recent movies</h2>${st.projects.length > 8 ? `<button class="sm ghost" data-go="projects">See all</button>` : ""}</div>
      ${st.projects.length ? projectCards(st.projects.slice(0, 8)) : `<div class="empty"><b>No movies yet</b>Write a story above to make the first one.</div>`}`;
@@ -78,7 +80,7 @@ const pages = {
     const j = [...S.state.jobs].reverse(), a = j.filter(live).reverse(), d = j.filter(x => !live(x)).slice(0, 40);
     return `<div class="head"><h1>Queue</h1></div><div class="card">${a.length ? a.map(jobRow).join("") : `<p class="mut">Nothing is waiting.</p>`}</div>${d.length ? `<div class="card"><h2>Finished</h2>${d.map(jobRow).join("")}</div>` : ""}`;
   },
-  setup: setupPage, settings: settingsPage, project: projectPage
+  find: findPage, learn: learnPage, setup: setupPage, settings: settingsPage, project: projectPage
 };
 function jobRow(j) {
   const film = S.state.projects.find(p => p.id === j.pid), k = {done: "ok", failed: "bad", running: "warn"}[j.status] || "";
@@ -96,18 +98,20 @@ function optionFields(o) {
   return `<div class="cols">${sel("style", "Style", Object.entries(S.choices.styles))}
    ${sel("minutes", "Length", mins)}${sel("aspect", "Shape", [["16:9", "Wide 16:9 (YouTube)"], ["9:16", "Tall 9:16 (TikTok, Reels)"], ["1:1", "Square 1:1"]])}
    ${sel("quality", "Clip quality", [["draft", `Draft ${q[0]}, fastest`], ["balanced", `Balanced ${q[1]}`], ["quality", `High ${q[2]}, slowest`]])}
+   ${sel("budget", "Time for making clips", [["0", "As long as it takes"], ["30", "About 30 minutes"], ["60", "About 1 hour"], ["120", "About 2 hours"], ["480", "Overnight, 8 hours"]])}
    ${sel("export", "Finished film", [["1080p", "1080p"], ["720p", "720p"]])}
    <div><label class="f" for="o-language">Spoken language</label><input id="o-language" data-opt="language" value="${esc(o.language)}"></div>
    <div><label class="f" for="o-accent">Accent</label><input id="o-accent" data-opt="accent" value="${esc(o.accent)}"></div>
    ${sel("sound", "Character voices", [["model", "Spoken in the video, lips match"], ["kokoro", "Kokoro voices, lips don't match"], ["silent", "No voices"]])}
    ${sel("narrator_voice", "Narrator", Object.entries(S.choices.voices))}</div>
+   <p class="mut small">With a time limit, shots where people talk are animated first. The rest become moving pictures.</p>
    ${o.style === "custom" ? `<label class="f" for="o-style_text">Describe your style</label><textarea id="o-style_text" data-opt="style_text">${esc(o.style_text)}</textarea>` : ""}
    <div class="cols" style="margin-top:8px"><div>${chk("narration", "A narrator tells the story between lines")}${chk("subtitles", "Subtitles")}${chk("title_card", "Title and end card")}</div>
    <div>${chk("approve_script", "Let me check the script first")}${chk("approve_images", "Let me check the pictures before clips are made")}${chk("same_voices", "Keep each character's voice the same (slower)")}</div></div>`;
 }
 function readOptions(root) {
   const o = {};
-  for (const e of $$("[data-opt]", root)) o[e.dataset.opt] = e.type === "checkbox" ? e.checked : e.dataset.opt === "minutes" ? +e.value : e.type === "range" ? +e.value : e.value;
+  for (const e of $$("[data-opt]", root)) o[e.dataset.opt] = e.type === "checkbox" ? e.checked : /minutes|budget/.test(e.dataset.opt) ? +e.value : e.type === "range" ? +e.value : e.value;
   return o;
 }
 
@@ -151,7 +155,7 @@ const none = () => `<div class="empty"><b>No script yet</b><button class="acc" d
 function shotCard(p, v, x) {
   const j = working(v, x.id), bad = (p.failed || {})[x.id];
   return `<div class="shot"><button class="pic" data-do="see" data-file="${esc(x.clip || x.image)}" ${x.image ? "" : "disabled"}>${x.image ? `<img loading="lazy" src="${media(x.image)}" alt="${esc(x.label)}">` : j ? "" : "No picture yet"}<span class="pill ${j ? "acc" : x.clip_kind === "ai" ? "ok" : ""}">${x.label}${j ? (j.status === "running" ? ` ${pct(j.progress)}%` : " waiting") : x.clip ? (x.clip_kind === "ai" ? " clip" : " moving still") : ""}</span></button>
-   <div class="tx"><span class="mut small">${esc(x.framing)}, ${esc(x.camera)}, ${x.seconds.toFixed(1)} s${x.animate ? "" : ", still"}</span><span>${esc(x.action || x.picture)}</span>
+   <div class="tx"><span class="mut small">${esc(x.framing)}, ${esc(x.camera)}, ${x.seconds.toFixed(1)} s${x.animate ? "" : x.cut_for_time ? ", still to save time" : ", still"}</span><span>${esc(x.action || x.picture)}</span>
    ${x.lines.map(l => `<span class="line"><b>${esc(who(p, l.speaker))}</b> ${esc(l.text)}</span>`).join("")}${x.narration ? `<span class="line"><b>Narrator</b> ${esc(x.narration)}</span>` : ""}${bad ? `<span class="err small">${esc(bad)}</span>` : ""}
    <div class="acts"><button class="sm" data-do="editShot" data-id="${x.id}">Edit</button><button class="sm" data-do="one" data-what="images" data-id="${x.id}">${x.image ? "Redraw" : "Draw"}</button><button class="sm" data-do="own" data-id="${x.id}">Use my picture</button>${x.image ? `<button class="sm" data-do="one" data-what="clips" data-id="${x.id}">${x.clip ? "Remake clip" : "Make clip"}</button>` : ""}</div></div></div>`;
 }
@@ -183,19 +187,23 @@ function setupPage() {
   const v = S.setup;
   if (!v) { load.setup(); return `<div class="head"><h1>Setup</h1></div><p class="mut">Checking this computer…</p>`; }
   const s = v.setup, hw = s.hardware, jobs = S.state.jobs, busy = jobs.filter(j => live(j) && s.components.some(c => c.id === j.kind));
-  S.parts ??= Object.fromEntries(s.components.map(c => [c.id, c.possible && !c.ready]));
+  S.parts ??= Object.fromEntries(s.components.map(c => [c.id, c.pick && !c.ready]));
   const want = s.components.filter(c => S.parts[c.id] && !c.ready && c.possible), dl = want.reduce((a, c) => a + c.download_gb, 0), disk = want.reduce((a, c) => a + c.disk_gb, 0), short = disk > s.free_gb;
   const lic = want.some(c => c.license) && !v.license_ok;
   return `<div class="head"><div><h1>Setup</h1><p>Everything installs here and runs in the background. You don't need to open any other app.</p></div></div>
-   <div class="card"><div class="row"><span class="dot ${hw.level === "full" ? "ok" : "warn"}"></span><div class="grow"><b>${esc(hw.headline)}</b><div class="mut small">${hw.ram_gb} GB memory. ${hw.notes.map(esc).join(" ")}</div></div></div></div>
+   <div class="card"><div class="row"><span class="dot ${/full|comfy/.test(hw.level) ? "ok" : "warn"}"></span><div class="grow"><b>${esc(hw.headline)}</b><div class="mut small">${hw.ram_gb} GB memory. ${hw.notes.map(esc).join(" ")}</div></div>${hw.cards.length > 1 ? `<div><label class="small" for="gpu">Card to use</label><select id="gpu" ${busy.length ? "disabled" : ""}>${opt([["", "Choose for me"], ...hw.cards.map(g => [g.id, `${g.name}${g.vram_mb ? `, ${Math.round(g.vram_mb / 1024)} GB` : ""}`])], S.settings ? S.settings.gpu : "")}</select></div>` : ""}</div></div>
    <div class="card">${s.components.map(c => {
      const j = jobs.filter(x => x.kind === c.id).pop(), on = j && live(j);
-     return `<div class="item"><input type="checkbox" aria-label="Install ${esc(c.name)}" data-part="${c.id}" ${c.ready ? "checked disabled" : !c.possible || busy.length ? "disabled" : ""} ${S.parts[c.id] ? "checked" : ""}><div class="grow"><b>${esc(c.name)}</b> <span class="mut small">${esc(c.what)}</span>${on ? `${j.status === "running" ? bar(j) : ""}<div class="small mut">${esc(j.note || "Waiting")}</div>` : j && j.status === "failed" && !c.ready ? `<div class="small err pre">${esc(j.error)}</div>` : c.why && !c.ready ? `<div class="small mut">${esc(c.why)}</div>` : ""}</div>
+     return `<div class="item"><input type="checkbox" aria-label="Install ${esc(c.name)}" data-part="${c.id}" ${c.ready ? "checked disabled" : !c.possible || busy.length ? "disabled" : ""} ${S.parts[c.id] ? "checked" : ""}><div class="grow"><b>${esc(c.name)}</b> <span class="mut small">${esc(c.what)}</span>${on ? `${j.status === "running" ? bar(j) : ""}<div class="small mut">${esc(j.note || "Waiting")}</div>` : j && j.status === "failed" && !c.ready ? `<div class="small err pre">${esc(j.error)}</div>` : c.why && !c.ready ? `<div class="small mut">${esc(c.why)}</div>` : ""}${c.key && !c.ready && c.possible && !on ? hfKey() : ""}</div>
       ${c.ready ? `<span class="pill ok">Installed</span>${c.own ? `<button class="sm ghost" data-do="uninstall" data-id="${c.id}">Remove</button>` : ""}` : on ? `<button class="sm" data-do="cancel" data-id="${j.id}">Stop</button>` : `<span class="mut small">${c.download_gb} GB</span>`}</div>`; }).join("")}
     <div class="row" style="margin-top:14px">${s.drives.length > 1 ? `<label class="small" for="drive">Install on</label><select id="drive" style="width:auto" ${busy.length ? "disabled" : ""}>${s.drives.map(d => `<option value="${d.drive}" ${s.folder.toUpperCase().startsWith(d.drive) ? "selected" : ""}>${d.drive} ${d.free_gb} GB free</option>`).join("")}</select>` : ""}<span class="grow mut small">${want.length ? `${dl.toFixed(1)} GB to download, about ${disk} GB of disk space. ` : ""}<span class="${short ? "err" : ""}">${s.free_gb} GB free.</span></span></div>
     ${lic ? `<label class="c"><input type="checkbox" id="lic" ${S.lic ? "checked" : ""}><span>I have read and accept the ${s.licenses.map(l => `<a href="${esc(l[1])}" target="_blank" rel="noopener">${esc(l[0])}</a>`).join(" and the ")}. The MiniMax licence limits use in some countries, so check that yours is allowed.</span></label>` : ""}
     <div class="row" style="margin-top:8px"><button class="acc big" data-do="install" ${!want.length || busy.length ? "disabled" : ""}>${busy.length ? "Installing…" : want.length ? "Install" : "Nothing to install"}</button></div>
     <p class="mut small">You can close the app during a download. It carries on next time.</p></div>${enginesCard()}`;
+}
+function hfKey() {
+  if (S.settings && S.settings.hf_key_set) return `<div class="small mut">Your Hugging Face key is saved.</div>`;
+  return `<details class="small"><summary>This one needs a free key. How to get it</summary><ol><li>Make a free account at <a href="https://huggingface.co/join" target="_blank" rel="noopener">Hugging Face</a>.</li><li>Open the <a href="https://huggingface.co/Lightricks/LTX-2.5" target="_blank" rel="noopener">LTX-2.5 page</a>, read the terms and accept them. It's free unless your company earns $10 million a year or more.</li><li>Make a <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">read key</a> and paste it here.</li></ol><div class="row"><input id="hf" class="grow" style="width:auto" type="password" autocomplete="off" aria-label="Hugging Face key" placeholder="hf_…"><button class="sm acc" data-do="saveHf">Save key</button></div></details>`;
 }
 function enginesCard() {
   const e = S.engines;
@@ -212,10 +220,63 @@ function settingsPage() {
   const chk = (k, t) => `<label class="c"><input type="checkbox" data-set="${k}"${s[k] ? " checked" : ""}><span>${t}</span></label>`;
   const models = [["", "Choose the best one"], ...(e ? e.ollama.models : []).map(m => [m, m])];
   return `<div class="head"><h1>Settings</h1><button class="acc" data-do="saveSettings">Save</button></div>
-   <div class="card"><h2>AI Director</h2><div class="cols">${sel("director", "Who writes the script", [["ollama", "This computer (free)"], ["gemini", "Gemini"], ["claude", "Claude"]])}${sel("ollama_model", "Model on this computer", models)}${key("gemini_key", "Gemini key")}${key("claude_key", "Claude key")}</div><p class="mut small">Gemini writes scripts for free within its daily limit. Drawing pictures through the Gemini key costs money; the Gemini website is free.</p></div>
-   <div class="card"><h2>Pictures and video</h2><div class="cols">${sel("image_engine", "Who draws the pictures", [["auto", "Choose for me"], ["freevideo", "Video engine (Qwen-Image)"], ["comfy", "ComfyUI"], ["gemini", "Gemini key (paid)"], ["manual", "I bring them from Gemini"]])}${sel("video_engine", "Who makes the clips", [["auto", "Choose for me"], ["freevideo", "Video engine (MiniMax H3)"], ["comfy", "ComfyUI"], ["motion", "Moving pictures, no AI video"]])}</div>
-    ${chk("still_fallback", "If a clip fails twice, use a moving picture and finish the film")}${chk("free_vram_between_stages", "Free graphics memory between steps (needed for 8 GB)")}</div>
+   <div class="card"><h2>AI Director</h2><div class="cols">${sel("director", "Who writes the script", [["ollama", "This computer (free)"], ["gemini", "Gemini"], ["claude", "Claude"]])}${sel("ollama_model", "Model on this computer", models)}${key("gemini_key", "Gemini key")}${key("claude_key", "Claude key")}${key("hf_key", "Hugging Face key (for fast clips)")}</div><p class="mut small">Gemini writes scripts for free within its daily limit. Drawing pictures through the Gemini key costs money; the Gemini website is free.</p></div>
+   <div class="card"><h2>Pictures and video</h2><div class="cols">${sel("image_engine", "Who draws the pictures", [["auto", "Choose for me"], ["freevideo", "Video engine (Qwen-Image)"], ["comfy", "ComfyUI"], ["gemini", "Gemini key (paid)"], ["manual", "I bring them from Gemini"]])}${sel("video_engine", "Who makes the clips", [["auto", "Choose for me"], ["ltx", "Fast clips (LTX-2.5)"], ["freevideo", "Video engine (MiniMax H3)"], ["fasth3", "Light video engine (FastH3)"], ["comfy", "My own ComfyUI setup"], ["motion", "Moving pictures, no AI video"]])}</div>
+    ${chk("still_fallback", "If a clip fails twice, use a moving picture and finish the film")}${chk("free_vram_between_stages", "Free graphics memory between steps (needed for 8 GB)")}${chk("cool_down", "Let the graphics card rest between clips when it gets hot")}<div class="cols"><div><label class="f" for="s-max_temp">Rest above (°C)</label><input id="s-max_temp" type="number" min="60" max="95" data-set="max_temp" value="${s.max_temp}"></div></div></div>
    <details class="card"><summary><b>Advanced</b></summary><div class="cols" style="margin-top:8px">${f("projects_dir", "Movies folder")}${f("gemini_text_model", "Gemini script model")}${f("gemini_image_model", "Gemini picture model")}${f("claude_model", "Claude model")}${f("comfy_dir", "Your own ComfyUI folder", "C:\\ComfyUI")}${f("comfy_url", "ComfyUI address")}${sel("comfy_image_model", "ComfyUI picture model", [["klein", "FLUX.2 Klein"], ["zimage", "Z-Image Turbo"], ["custom", "My own workflow"]])}${sel("comfy_video_model", "ComfyUI video model", [["h3", "MiniMax H3"], ["custom", "My own workflow"]])}${f("comfy_image_workflow", "Picture workflow file (API format)")}${f("comfy_video_workflow", "Video workflow file (API format)")}</div></details>`;
+}
+
+// ---- finding a story --------------------------------------------------------------------------------------------
+S.find = {site: "ideas", words: "", rows: null, story: null, was: ""};
+const SITES = [["ideas", "New ideas"], ["tales", "Old tales"], ["wikipedia", "Wikipedia"]];
+const HINT = {ideas: "The AI director invents five stories about your subject.", tales: "Folk tales and old books on Wikisource. Most are free to adapt, but check the page before you publish.", wikipedia: "History, legends, places and events. Use it for facts and write your own version."};
+const TRY = {ideas: ["A family fight over land", "A pastor with a secret", "Village girl in Lagos", "A twin who comes back"], tales: ["Folk stories Nigeria", "Tortoise", "Anansi", "Fairy tales"], wikipedia: ["Queen Amina", "Moremi Ajasoro", "Yaa Asantewaa", "Benin Expedition 1897"]};
+function findPage() {
+  const f = S.find, job = S.state.jobs.filter(j => j.kind === "ideas").pop(), busy = f.site === "ideas" && job && live(job) ? job : null;
+  const list = f.rows && f.rows.length ? `<div class="ideas">${f.rows.map((r, i) => `<div class="card"><h2>${esc(r.title)}</h2><p>${esc(r.text)}</p><div class="row">${f.site === "ideas" ? `<button class="acc sm" data-do="useIdea" data-i="${i}">Use this story</button>` : `<button class="sm" data-do="readStory" data-id="${r.id}">Read</button><a class="small" href="${esc(r.url)}" target="_blank" rel="noopener">Open the page</a>`}</div></div>`).join("")}</div>` : f.rows && !busy ? `<div class="empty"><b>${f.site === "ideas" ? "No ideas yet" : "Nothing found"}</b>${f.site === "ideas" ? "Type a subject and press Search." : "Try fewer or simpler words."}</div>` : "";
+  return `<div class="head"><div><h1>Find a story</h1><p>Search for a subject, pick a story, and it opens in New movie, where you can change it.</p></div></div>
+   <div class="card"><div class="tabs" role="tablist">${SITES.map(([k, t]) => `<button role="tab" data-do="site" data-id="${k}" class="${f.site === k ? "on" : ""}" aria-selected="${f.site === k}">${t}</button>`).join("")}</div>
+    <form id="findForm" class="row"><input id="words" class="grow" style="width:auto" aria-label="What should the story be about?" placeholder="What should the story be about?" value="${esc(f.words)}"><button class="acc" data-do="search" ${busy || f.busy ? "disabled" : ""}>${busy || f.busy ? "Searching…" : "Search"}</button></form>
+    <div class="row chips">${TRY[f.site].map(t => `<button class="sm" data-do="tryWords" data-id="${esc(t)}">${esc(t)}</button>`).join("")}</div><p class="mut small">${HINT[f.site]}</p>
+    ${busy ? `${bar(busy)}<div class="small mut">${esc(busy.note || "Waiting for the current work to finish")}</div>` : f.site === "ideas" && job && job.status === "failed" ? `<div class="err small">${esc(job.error)}</div>` : ""}</div>
+   ${f.story ? storyCard(f.story) : list}`;
+}
+const storyCard = s => `<div class="card"><div class="row"><h2 class="grow" style="margin:0">${esc(s.title)}</h2><button data-do="backToList">Back to the list</button>${s.text ? `<button class="acc" data-do="useStory">Use this story</button>` : ""}</div>
+   ${s.inside.length ? `<p class="mut">This book has ${s.inside.length} parts. Choose one.</p><div class="row chips">${s.inside.map(x => `<button class="sm" data-do="readStory" data-id="${x.id}">${esc(x.title)}</button>`).join("")}</div>` : `<div class="pre story-text">${esc(s.text)}</div>`}</div>`;
+function useText(title, text, adapt) {
+  S.draft.story = adapt ? `Adapt this into a dramatic short film. Give the people fictional names and invent new dialogue.\n\n${title}\n${text}` : text;
+  S.draft.title = adapt ? "" : title; go("new"); toast("Added. Change anything you like");
+}
+
+// ---- learning the app -------------------------------------------------------------------------------------------
+const LESSONS = [
+  ["Install the engines", "Open Setup and press Install. The app looks at your graphics card and ticks what suits it. You can close the app during a download; it carries on next time.", "setup", "Open Setup"],
+  ["Get a story", "Write one paragraph: who is in it, what goes wrong and how it ends. No idea? Search for one in Find a story.", "find", "Find a story"],
+  ["Choose how it looks", "In New movie, pick the style, length and shape. For your first film choose 30 seconds and Draft, so you see a result quickly.", "new", "Open New movie"],
+  ["Check the script", "The director writes the cast, scenes and shots, then waits for you. Click Edit on a shot to change its words, camera or action. Then press Approve and draw pictures.", "projects", "Open Projects"],
+  ["Check the pictures", "Redraw any picture you don't like, or make it in Gemini: copy the prompt in the Gemini pictures tab, copy the picture there, come back and press Ctrl+V.", "projects", "Open Projects"],
+  ["Make the clips", "This is the long part. Set Time for making clips if you're in a hurry. The Queue shows what is running, and you can leave it overnight.", "queue", "Open Queue"],
+  ["Watch and share", "Open the Film tab to watch it, add music or make it again. Show the file opens the folder with your MP4.", "projects", "Open Projects"]];
+const ASKED = [
+  ["Which graphics cards work?", "NVIDIA RTX 30-series and newer run everything. GTX 10-series, Tesla P4, P40, P100, V100 and T4, AMD RX 6000 and newer, and Intel Arc make clips through ComfyUI. All need 8 GB or more."],
+  ["Which small server card should I buy?", "Low-profile cards that fit: T4 (16 GB), A2 (16 GB) and L4 (24 GB) for servers, or RTX A2000 (12 GB) and RTX 4000 SFF Ada (20 GB), which have their own fan. L4 and RTX 4000 SFF Ada are the fast ones. P4 (8 GB) works on paper but is the slowest. Server cards need a fan blowing through them, have no screen output, and need Above 4G Decoding turned on in the BIOS."],
+  ["How do I finish a 2-minute film in about 30 minutes?", "Install Fast clips, choose Draft, and set Time for making clips to 30 minutes. Shots that don't fit in the time become moving pictures."],
+  ["Why is it slow even though the card isn't full?", "The models are bigger than 8 GB, so parts of them wait in the computer's memory and move over when needed. 32 GB of memory and an SSD help most."],
+  ["Can I sell my films?", "Read the licence of the engine you used first. MiniMax H3 limits use in some countries. LTX-2.5 is free unless your company earns $10 million a year or more."]];
+function learnPage() {
+  return `<div class="head"><div><h1>Learn</h1><p>From a paragraph to a finished film in seven steps.</p></div><button class="acc" data-do="tour">Show me around</button></div>
+   <ol class="lessons">${LESSONS.map(([t, d, to, b], i) => `<li class="card"><span class="num">${i + 1}</span><div class="grow"><h2>${t}</h2><p>${d}</p></div><button data-go="${to}">${b}</button></li>`).join("")}</ol>
+   <div class="card"><h2>Common questions</h2>${ASKED.map(([q, a]) => `<details><summary>${q}</summary><p class="mut">${a}</p></details>`).join("")}</div>`;
+}
+const TOUR = [["dash", "Start here", "Type a story and press Continue. Your recent movies are below it."], ["find", "No story yet?", "Search for one here, or let the director invent five."], ["new", "Choose the look", "Style, length, shape, voices and how much time the clips may take."], ["projects", "Your movies", "Each movie has its script, cast, shots, Gemini pictures and finished film."], ["queue", "What's happening", "Everything the app is making or downloading, with its progress."], ["setup", "Install the engines", "Do this first. One button installs everything your card can use."], ["learn", "Come back any time", "The full steps and common questions are here."]];
+let tourAt = -1;
+function tour(i) {
+  $("#tour")?.remove(); $$("#nav .lit").forEach(b => b.classList.remove("lit")); tourAt = i;
+  if (i < 0 || i >= TOUR.length) { tourAt = -1; return; }
+  const [to, t, d] = TOUR[i]; go(to);
+  const b = $(`#nav [data-go="${to}"]`), r = b.getBoundingClientRect(); b.classList.add("lit");
+  document.body.insertAdjacentHTML("beforeend", `<div id="tour" role="dialog" aria-label="${esc(t)}" style="left:${r.right + 14}px;top:${Math.min(r.top - 6, innerHeight - 190)}px"><b>${t}</b><p>${d}</p><div class="row"><span class="mut small grow">${i + 1} of ${TOUR.length}</span><button class="sm ghost" data-do="tourEnd">Close</button><button class="sm acc" data-do="tourNext">${i + 1 < TOUR.length ? "Next" : "Done"}</button></div></div>`);
+  $("#tour .acc").focus();
 }
 
 // ---- small windows ----------------------------------------------------------------------------------------------
@@ -234,6 +295,21 @@ function lineRow(l = {}) {
 let editing = "";
 const actions = {
   close,
+  tour() { tour(0); }, tourNext() { tour(tourAt + 1); }, tourEnd() { tour(-1); },
+  async site(b) { Object.assign(S.find, {site: b.dataset.id, rows: null, story: null, words: $("#words").value}); if (S.find.site === "ideas") await load.ideas(); draw(true); },
+  async tryWords(b) { S.find.words = b.dataset.id; $("#words").value = b.dataset.id; await actions.search(); },
+  async search() {
+    const f = S.find; f.words = $("#words").value.trim(); f.story = null;
+    if (!f.words) throw new Error("Type what the story should be about.");
+    if (f.site === "ideas") { f.was = ""; await api("ideas", {words: f.words}); f.rows = null; document.activeElement.blur(); await poll(); draw(true); return; }
+    f.busy = true; draw(true);
+    try { f.rows = (await api("find", {site: f.site, words: f.words})).rows; } finally { f.busy = false; draw(true); }
+  },
+  async readStory(b) { S.find.story = (await api("read_story", {site: S.find.site, page: +b.dataset.id})).story; draw(true); main.scrollTop = 0; },
+  backToList() { S.find.story = null; draw(true); },
+  useIdea(b) { const r = S.find.rows[+b.dataset.i]; useText(r.title, r.text, false); },
+  useStory() { const s = S.find.story; useText(s.title, s.text.slice(0, 6000), true); },
+  async saveHf() { const v = $("#hf").value.trim(); if (!v) throw new Error("Paste your key first."); S.settings = (await api("settings", {values: {hf_key: v}})).settings; S.parts.ltx = true; await load.setup(); toast("Key saved"); },
   quick() { S.draft.story = $("#quick").value; go("new"); },
   async create(b) {
     const form = $("#newForm"); keepDraft();
@@ -328,7 +404,7 @@ const actions = {
   async engine(b) { await api("engine", {name: b.dataset.id, on: b.dataset.on === "1"}); toast(b.dataset.on ? "Starting…" : "Stopped"); setTimeout(load.engines, 1500); },
   async saveSettings() {
     const v = {};
-    for (const e of $$("[data-set]")) v[e.dataset.set] = e.type === "checkbox" ? e.checked : e.value;
+    for (const e of $$("[data-set]")) v[e.dataset.set] = e.type === "checkbox" ? e.checked : e.type === "number" ? Math.min(95, Math.max(60, +e.value || 82)) : e.value;
     for (const e of $$("[data-key]")) if (e.value.trim()) v[e.dataset.key] = e.value.trim();
     if (v.projects_dir === S.settings.projects_dir) delete v.projects_dir;
     S.settings = (await api("settings", {values: v})).settings; await load.engines(); draw(true); toast("Saved");
@@ -369,9 +445,10 @@ function draw(force) {
   main.innerHTML = S.html = html; S.html = html; S.shown = S.page + S.tab; main.scrollTop = fresh ? 0 : top;
   if (focus && !fresh) $(focus, main)?.focus({preventScroll: true});
 }
-function go(page) { if (S.page === "new") keepDraft(); S.page = page; S.shown = ""; if (page === "setup") load.setup(); if (page === "settings") load.settings(); location.hash = page; draw(true); poll(); }
+function go(page) { if (S.page === "new") keepDraft(); S.page = page; S.shown = ""; if (page === "setup") load.setup(); if (page === "find" && S.find.site === "ideas") load.ideas().catch(() => 0); if (page === "settings") load.settings(); location.hash = page; draw(true); poll(); }
 function open(id, tab = "scenes") { S.pid = id; S.view = null; S.prompts = null; S.sel = ""; S.tab = tab; S.page = "project"; S.shown = ""; location.hash = "project/" + id; draw(true); poll(); }
 const load = {
+  async ideas() { const r = await api("ideas"); if (S.find.site === "ideas") { S.find.rows = r.ideas; if (!S.find.words) S.find.words = r.words; } if (S.page === "find") draw(true); },
   async setup() { S.setup = await api("setup"); if (S.page === "setup") draw(true); },
   async engines() { S.engines = await api("engines", {fresh: true}); draw(); },
   async settings() { S.settings = (await api("settings")).settings; if (S.page === "settings") draw(true); }
@@ -391,7 +468,8 @@ async function poll() {
       }
     }
     if (ticks++ % 6 === 0 && ["dash", "setup", "settings"].includes(S.page)) api("engines").then(e => { S.engines = e; draw(); }).catch(() => 0);
-    const inst = S.state.jobs.some(j => live(j) && ["ollama", "freevideo", "comfy", "kokoro"].includes(j.kind));
+    const inst = S.state.jobs.some(j => live(j) && KINDS.includes(j.kind));
+    if (S.page === "find" && S.find.site === "ideas") { const i = S.state.jobs.filter(j => j.kind === "ideas").pop(); if (i && i.status !== S.find.was) { S.find.was = i.status; await load.ideas(); } }
     if (S.page === "setup" && wasInstalling !== inst) { S.parts = null; load.setup(); }
     wasInstalling = inst;
     draw();
@@ -422,11 +500,13 @@ document.addEventListener("change", async e => {
   if (t.matches("input[data-do]")) act(t);
   if (t.dataset.part) { S.parts[t.dataset.part] = t.checked; draw(true); }
   if (t.id === "lic") S.lic = t.checked;
+  if (t.id === "gpu") { try { S.settings = (await api("settings", {values: {gpu: t.value}})).settings; S.parts = null; await load.setup(); } catch (x) { toast(x.message, 1); } }
   if (t.id === "drive") { try { S.setup = await api("setup", {drive: t.value}); } catch (x) { toast(x.message, 1); } t.blur(); S.html = ""; draw(true); }
   if (S.page === "new" && ["style", "aspect"].includes(t.dataset.opt)) { keepDraft(); const id = t.id; draw(true); $("#" + id).focus(); }
   if (S.page === "project" && S.tab === "options" && ["style", "aspect"].includes(t.dataset.opt)) { S.view.project.options = {...proj().options, ...readOptions(main)}; draw(true); $("#" + t.id).focus(); }
 });
-dlg.addEventListener("submit", e => e.preventDefault());
+document.addEventListener("submit", e => { e.preventDefault(); if (e.target.id === "findForm") actions.search().catch(x => toast(x.message, 1)); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && tourAt >= 0) tour(-1); });
 const onRow = e => e.target.closest && e.target.closest("[data-row]");
 document.addEventListener("dragover", e => { if (S.page === "project") { e.preventDefault(); $$(".drop.over").forEach(d => d.classList.remove("over")); const r = onRow(e); if (r) $(".drop", r).classList.add("over"); } });
 document.addEventListener("drop", async e => {
@@ -456,6 +536,7 @@ document.addEventListener("paste", async e => {
     if (p === "project" && id) return open(id);
     if (pages[p] && p !== "project") S.page = p;
     if (S.page === "setup") load.setup().catch(e => toast(e.message, 1));
+    if (S.page === "find") load.ideas().catch(() => 0);
     await poll();
   } catch (e) { main.innerHTML = `<div class="empty"><b>The app couldn't start</b>${esc(e.message)}</div>`; }
 })();

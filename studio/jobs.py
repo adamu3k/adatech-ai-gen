@@ -10,18 +10,21 @@ import time
 import traceback
 import uuid
 
-from . import director, film, hardware, llm, media, models, services, store, voice
+from . import director, film, finder, hardware, llm, media, models, services, store, voice
 from .config import Cancelled, StudioError, Unreachable, data_dir, settings, write_json
 from .engines import comfy, freevideo, gemini
 
 ACTIVE = ("queued", "running")
 KINDS = {"bible": "Planning the story", "scene": "Writing scene", "cast": "Drawing cast", "image": "Drawing picture",
          "video": "Making clip", "film": "Making the film", "pack": "Downloading models", "ollama": "Installing the AI director",
-         "freevideo": "Installing the video engine", "kokoro": "Installing Kokoro voices", "comfy": "Installing ComfyUI"}
-SETUP = ("kokoro", "ollama", "freevideo", "comfy", "pack")
+         "freevideo": "Installing the video engine", "kokoro": "Installing Kokoro voices", "comfy": "Installing ComfyUI",
+         "ltx": "Installing fast clips (LTX-2.5)", "fasth3": "Installing the light video engine", "ideas": "Thinking of stories"}
+SETUP = ("kokoro", "ollama", "freevideo", "comfy", "ltx", "fasth3", "pack")
 LANES = ("gpu", "cloud", "cpu", "setup")
-# rough seconds of work per second of video on an 8 GB RTX card, until this computer has its own numbers
-GUESS = {"draft": 45, "balanced": 65, "quality": 110}
+# rough seconds of work per second of video on an RTX 3060, until this computer has its own numbers
+GUESS = {"freevideo": {"draft": 45, "balanced": 65, "quality": 110}, "fasth3": {"draft": 35, "balanced": 60, "quality": 110},
+         "ltx": {"draft": 15, "balanced": 25, "quality": 44}, "comfy": {"draft": 45, "balanced": 65, "quality": 110}}
+COMFY = ("comfy", "ltx", "fasth3")          # clip engines that run inside ComfyUI
 
 
 class Ctx:
@@ -55,18 +58,30 @@ def image_engine():
     return "gemini" if settings()["gemini_key"] else "manual"
 
 
-def video_engine():
+def video_engine(o=None):
+    """Who makes the clips. Left to choose, the fast engine does the work, and FreeVideo does High quality and fixed voices."""
     want = settings()["video_engine"]
     if want != "auto":
         return want
-    if services.fv_installed() or freevideo.status().get("running"):
+    fv = services.fv_installed() or freevideo.status().get("running")
+    if fv and o and (o["quality"] == "quality" or (o["same_voices"] and o["sound"] == "model")):
         return "freevideo"
-    if comfy.status().get("running"):
+    if services.comfy_installed() and services.pack_ready("ltx"):
+        return "ltx"
+    if fv:
+        return "freevideo"
+    if services.comfy_installed() and services.pack_ready("fasth3"):
+        return "fasth3"
+    if comfy.status().get("running") and (settings()["comfy_video_model"] == "custom" or services.pack_ready("h3")):
         return "comfy"
-    if hardware.report()["level"] == "full":
+    if hardware.report()["level"] in ("full", "comfy"):
         raise StudioError("The video engine isn't installed yet. Open Setup and install it, then press Autopilot. "
                           "To use moving stills on purpose, choose that in Settings.")
     return "motion"
+
+
+def app_of(engine):
+    return "comfy" if engine in COMFY else engine
 
 
 class Queue:
@@ -115,7 +130,7 @@ class Queue:
     def add(self, kind, pid="", target="", title="", **data):
         lane = "cpu" if kind == "film" else "setup" if kind in SETUP else "gpu"
         s = settings()
-        if (kind in ("bible", "scene") and s["director"] != "ollama") or (kind in ("cast", "image") and s["image_engine"] == "gemini"):
+        if (kind in ("bible", "scene", "ideas") and s["director"] != "ollama") or (kind in ("cast", "image") and s["image_engine"] == "gemini"):
             lane = "cloud"
         with self.lock:
             for j in self.jobs:
@@ -149,21 +164,45 @@ class Queue:
 
     def estimate(self, p):
         """Seconds of work left for this film's clips, from this computer's own speed once it is known."""
-        q = p["options"]["quality"]
-        try:
-            engine = video_engine()
-        except StudioError:
-            engine = "freevideo"
-        if engine == "motion":
-            return {"seconds": 0, "measured": True}
-        rows = self.times.get(f"{engine}-{q}", [])
-        rate = sorted(rows)[len(rows) // 2] if rows else GUESS[q]
+        rate, measured = self.rate(p["options"])
         left = sum(s["seconds"] for _, s in store.shots(p) if s["animate"] and not s["clip"])
-        return {"seconds": round(left * rate), "measured": bool(rows)}
+        return {"seconds": round(left * rate), "measured": measured}
+
+    def rate(self, o):
+        """(seconds of work per second of video, whether this computer measured it)"""
+        try:
+            engine = video_engine(o)
+        except StudioError:
+            engine = "freevideo" if hardware.report()["level"] == "full" else "fasth3"
+        if engine == "motion":
+            return 0, True
+        rows = self.times.get(f"{engine}-{o['quality']}", [])
+        if rows:
+            return sorted(rows)[len(rows) // 2], True
+        return GUESS[engine][o["quality"]] * ((hardware.report()["gpu"] or {}).get("slower") or 1), False
+
+    def fit(self, pid):
+        """Keep the clips within the time the user allowed: the shots that matter least become moving pictures."""
+        with self.lock, store.edit(pid) as p:
+            if not p["options"].get("budget"):
+                return
+            rate, _ = self.rate(p["options"])
+            left = p["options"]["budget"] * 60 - p.get("clip_work", 0)
+            rows = [(sc, s) for sc, s in store.shots(p) if s["animate"] and not s["clip"]]
+            first = next((s["id"] for _, s in store.shots(p)), "")
+            # people talking first (lips must move), then the opening shot, then each scene's first shot
+            rows.sort(key=lambda r: -(4 * bool(r[1]["lines"]) + 3 * (r[1]["id"] == first) + (r[1] is r[0]["shots"][0])))
+            for _, s in rows:
+                left -= s["seconds"] * rate
+                if left < 0 and rate:
+                    s["animate"], s["cut_for_time"] = False, True
+                    for j in self.jobs:
+                        if j["pid"] == pid and j["kind"] == "video" and j["target"] == s["id"] and j["status"] == "queued":
+                            j.update(status="cancelled", note="Left as a moving picture to stay within your time", ended=time.time())
 
     # ---- workers -------------------------------------------------------------------------------------------
     def _family(self, j):
-        return {"bible": "director", "scene": "director", "cast": "image", "image": "image", "video": "video"}.get(j["kind"], j["kind"])
+        return {"bible": "director", "scene": "director", "ideas": "director", "cast": "image", "image": "image", "video": "video"}.get(j["kind"], j["kind"])
 
     def _next(self, lane):
         rows = [j for j in self.jobs if j["status"] == "queued" and j["lane"] == lane]
@@ -189,7 +228,9 @@ class Queue:
         try:
             if lane == "gpu":
                 self._make_room(self._family(j))
-            if j["kind"] in ("bible", "scene") and settings()["director"] == "ollama":
+                if j["kind"] in ("cast", "image", "video"):
+                    self._cool(ctx)
+            if j["kind"] in ("bible", "scene", "ideas") and settings()["director"] == "ollama":
                 services.ensure("ollama", ctx)
             getattr(self, "do_" + j["kind"])(j, ctx)
             j.update(status="done", progress=1)
@@ -234,11 +275,28 @@ class Queue:
             llm.release()
         if before in ("image", "video"):
             freevideo_up, comfy_up = freevideo.status().get("running"), comfy.status().get("running")
-            if family == "director" or settings()["image_engine"] != settings()["video_engine"]:
+            try:
+                apart = app_of(image_engine()) != app_of(video_engine())
+            except StudioError:
+                apart = True
+            if family == "director" or apart:
                 if freevideo_up:
                     freevideo.release()
                 if comfy_up:
                     comfy.release()
+
+    def _cool(self, ctx):
+        """Let a hot card rest between jobs. Server cards without their own fan need this most."""
+        s, began = settings(), time.time()
+        while s["cool_down"]:
+            g = hardware.pick(hardware.gpus(True))
+            goal = s["max_temp"] if time.time() - began < 1 else s["max_temp"] - 12
+            if not g or g["temp"] < goal or time.time() - began > 600:
+                return
+            if ctx.cancelled():
+                raise Cancelled()
+            ctx.progress(None, f"The graphics card is {g['temp']} °C. Letting it cool down")
+            time.sleep(3)
 
     def _after(self, j, hard):
         pid = j["pid"]
@@ -254,6 +312,8 @@ class Queue:
                 p.setdefault("failed", {})[j["target"]] = j["error"]
         elif j["status"] == "cancelled":
             return
+        if j["kind"] == "video":
+            self.fit(pid)
         self.advance(pid)
 
     # ---- the work ------------------------------------------------------------------------------------------
@@ -329,11 +389,12 @@ class Queue:
         scene, s = store.find_shot(p, j["target"])
         if not s["image"]:
             raise StudioError("This shot needs its picture first.")
-        engine, o = video_engine(), p["options"]
+        o = p["options"]
+        engine = video_engine(o)
         root = store.ensure_dirs(p["id"])
-        services.ensure(engine, ctx)
-        w, h = store.size(p)
-        if engine == "comfy" and o["quality"] == "quality" and s["seconds"] > 5.2:
+        services.ensure(app_of(engine), ctx)
+        w, h = comfy.ltx_size(o["aspect"], o["quality"]) if engine == "ltx" else store.size(p)
+        if engine in ("comfy", "fasth3") and o["quality"] == "quality" and s["seconds"] > 5.2:
             w, h = store.FORMATS[o["aspect"]]["balanced"]       # 8 GB can't hold a longer clip at full size
         picture = store.media(p["id"], s["image"])
         out = root / "clips" / f"{s['id']}-{int(time.time())}.mp4"
@@ -349,13 +410,15 @@ class Queue:
                 voices = [c for c in p["characters"] if c["id"] in speakers and c["voice_file"]][:3]
                 if voices:
                     refs = [c for c in p["characters"] if c["id"] in s["characters"] and c["image"]][:3]
-            prompt = director.video_prompt(p, scene, s, [c["id"] for c in refs], [c["id"] for c in voices])
+            prompt = director.ltx_prompt(p, scene, s) if engine == "ltx" else \
+                director.video_prompt(p, scene, s, [c["id"] for c in refs], [c["id"] for c in voices])
             began = time.time()
             tmp = out.with_suffix(".new.mp4")
             try:
-                {"freevideo": freevideo, "comfy": comfy}[engine].video(
+                (freevideo if engine == "freevideo" else comfy).video(
                     ctx, prompt, first, w, h, s["seconds"], seed, tmp,
-                    refs=[store.media(p["id"], c["image"]) for c in refs], voices=[store.media(p["id"], c["voice_file"]) for c in voices])
+                    refs=[store.media(p["id"], c["image"]) for c in refs], voices=[store.media(p["id"], c["voice_file"]) for c in voices],
+                    **({"model": engine} if engine in COMFY else {}))
                 info = media.probe(tmp)
                 if not info["width"] or info["seconds"] < 0.5:
                     raise StudioError("The clip came back empty.")
@@ -368,10 +431,12 @@ class Queue:
                 rows.append(round((time.time() - began) / info["seconds"], 1))
                 del rows[:-15]
                 write_json(data_dir() / "timings.json", self.times)
+            work = time.time() - began
         rel, secs = out.relative_to(root).as_posix(), media.probe(out)["seconds"]
         with store.edit(p["id"]) as p:
             _, s = store.find_shot(p, j["target"])
             s.update(clip=rel, clip_kind="motion" if engine == "motion" else "ai", clip_seconds=round(secs, 2))
+            p["clip_work"] = round(p.get("clip_work", 0) + (0 if engine == "motion" else work))
             p.get("failed", {}).pop(j["target"], None)
         if engine == "freevideo" and o["same_voices"] and o["sound"] == "model":
             self._keep_voice(p["id"], s)
@@ -414,6 +479,15 @@ class Queue:
     def do_comfy(self, j, ctx):
         services.install_comfy(ctx)
 
+    def do_ltx(self, j, ctx):
+        services.install_comfy(ctx, "ltx")
+
+    def do_fasth3(self, j, ctx):
+        services.install_comfy(ctx, "fasth3")
+
+    def do_ideas(self, j, ctx):
+        finder.ideas(j["target"], ctx)
+
     def do_ollama(self, j, ctx):
         services.install_ollama(ctx)
 
@@ -422,6 +496,9 @@ class Queue:
         """Queue one kind of work; without targets, everything of that kind that is still missing."""
         p = store.load(pid)
         n = 0
+        if what == "clips" and not targets:
+            self.fit(pid)
+            p = store.load(pid)
         if what == "bible":
             self.add("bible", pid)
             return 1
@@ -480,7 +557,7 @@ class Queue:
             try:
                 video_engine()
             except StudioError:
-                return self.installing("freevideo")
+                return self.installing("freevideo", "ltx", "fasth3")
         return False
 
     def advance(self, pid):
@@ -489,6 +566,9 @@ class Queue:
             p = store.load(pid)
             if not p["autopilot"] or self.active(pid):
                 return
+            if p["images_ok"] or not p["options"]["approve_images"]:
+                self.fit(pid)
+                p = store.load(pid)
             shots, failed = [s for _, s in store.shots(p)], p.get("failed") or {}
             stage, notice, go = "script", "", None
             if not p["scenes"]:

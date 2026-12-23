@@ -67,3 +67,9 @@ dialog{background:var(--card);color:var(--text);border:1px solid var(--line);bor
 dialog img.full,dialog video{max-width:100%;max-height:68vh;display:block;margin:auto;border-radius:10px}
 #toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#262c42;border:1px solid #3b4362;padding:11px 18px;border-radius:12px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:80vw;z-index:9}#toast.on{opacity:1}#toast.bad{background:#53211e;border-color:#8a3a35}
 a{color:var(--acc2)}
+.ideas{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:16px}.ideas .card{margin:0;display:flex;flex-direction:column}.ideas .row{margin-top:auto;padding-top:10px}
+.chips{gap:8px;margin:12px 0 4px}.story-text{margin-top:12px;max-height:56vh;overflow:auto;max-width:75ch;line-height:1.6}
+.lessons{list-style:none;margin:0;padding:0}.lessons li{display:flex;gap:16px;align-items:center}.lessons h2{margin:0 0 2px}.num{width:32px;height:32px;flex:none;border-radius:50%;background:#3a2f77;color:#dcd2ff;display:grid;place-items:center;font-weight:700}
+details summary{cursor:pointer;padding:6px 0}#gpu{width:auto;max-width:280px}
+#tour{position:fixed;z-index:20;width:300px;background:#262c42;border:1px solid var(--acc);border-radius:13px;padding:14px 16px;box-shadow:0 14px 44px #000a}#tour p{margin:6px 0 12px}
+nav button.lit{background:var(--acc);color:#fff}

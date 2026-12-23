@@ -38,11 +38,15 @@ DEFAULTS = {
     "gemini_text_model": "gemini-3.8-flash",
     "gemini_image_model": "gemini-nano-banana-3",
     "claude_key": "",
+    "hf_key": "",                           # Hugging Face, only to download LTX-2.5
     "claude_model": "claude-sonnet-5-6",
     # pictures and video
     "image_engine": "auto",                 # auto | freevideo | comfy | gemini | manual
-    "video_engine": "auto",                 # auto | freevideo | comfy | motion
+    "video_engine": "auto",                 # auto | freevideo | ltx | fasth3 | comfy | motion
     "freevideo_url": "http://127.0.0.1:8188",
+    "gpu": "",                              # empty = the most able card
+    "cool_down": True,
+    "max_temp": 82,
     "engines_dir": "",                      # empty = inside the app's own data folder
     "h3_license_ok": False,
     "director_ready": False,
@@ -56,7 +60,7 @@ DEFAULTS = {
     "free_vram_between_stages": True,
     "still_fallback": True,
 }
-SECRETS = ("gemini_key", "claude_key")
+SECRETS = ("gemini_key", "claude_key", "hf_key")
 _lock = threading.RLock()
 _settings = None
 

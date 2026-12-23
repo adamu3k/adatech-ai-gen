@@ -13,10 +13,13 @@ import zipfile
 from pathlib import Path
 
 from studio import APP_NAME, __version__
+from studio.services import SEVENZIP
 
 ROOT = Path(__file__).resolve().parent
 BIN, OUT = ROOT / "bin", ROOT / "release"
 FFMPEG = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip"
+
+MUST_HAVE = ("bin/ffmpeg.exe", "bin/ffprobe.exe", "tools/7zr.exe", "web/index.html", "web/app.js", "web/app.css")
 
 
 def get_ffmpeg():
@@ -32,6 +35,16 @@ def get_ffmpeg():
             if "/bin/" in n and n.endswith((".exe", ".dll")) and "ffplay" not in n:
                 (BIN / n.rsplit("/", 1)[1]).write_bytes(f.read(n))
     z.unlink()
+
+
+def get_7zr():
+    """ComfyUI comes as a .7z file; without this the app can't unpack it."""
+    f = ROOT / "tools" / "7zr.exe"
+    if not f.is_file():
+        f.parent.mkdir(exist_ok=True)
+        urllib.request.urlretrieve(SEVENZIP[0], f)
+    if hashlib.sha256(f.read_bytes()).hexdigest() != SEVENZIP[1]:
+        sys.exit("tools/7zr.exe isn't the expected file.")
 
 
 def find_iscc():
@@ -50,7 +63,11 @@ def main():
     dist, name = ROOT / "dist" / APP_NAME, f"Adatech-AI-Gen-{__version__}-windows"
     if a.only in (None, "app"):
         get_ffmpeg()
+        get_7zr()
         subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", str(ROOT / "app.spec")], cwd=ROOT, check=True)
+    lost = [n for n in MUST_HAVE if not (dist / "_internal" / n).is_file()]
+    if lost:
+        sys.exit("The built app is incomplete: " + ", ".join(lost))
     if a.only in (None, "zip"):
         with zipfile.ZipFile(OUT / f"{name}-portable.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             for f in sorted(dist.rglob("*")):

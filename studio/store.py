@@ -25,6 +25,7 @@ OPTIONS = {
     "language": "English", "accent": "Nigerian English", "sound": "model", "same_voices": False,
     "narration": False, "narrator_voice": "bm_george", "subtitles": True, "music": "", "music_volume": 14,
     "title_card": True, "export": "1080p", "approve_script": True, "approve_images": True,
+    "budget": 0,            # minutes the clips may take; 0 = as long as it takes
 }
 CHOICES = {"aspect": tuple(FORMATS), "quality": ("draft", "balanced", "quality"),
            "sound": ("model", "kokoro", "silent"), "export": ("720p", "1080p")}
@@ -62,6 +63,7 @@ def clean_options(values, base=None):
             raise StudioError(f"That value for {k} isn't valid.")
         out[k] = v
     out["minutes"] = min(60.0, max(0.25, out["minutes"]))
+    out["budget"] = min(10000, max(0, out["budget"]))
     out["music_volume"] = min(100, max(0, out["music_volume"]))
     return out
 

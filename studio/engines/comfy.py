@@ -6,6 +6,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
+from .. import hardware
 from ..config import Cancelled, HttpError, StudioError, Unreachable, http, save_settings, settings
 
 CLIENT = uuid.uuid4().hex
@@ -103,6 +104,68 @@ def h3(prompt, picture, w, h, seconds, seed):
             "run": node("SamplerCustomAdvanced", noise=["noise", 0], guider=["guide", 0], sampler=["samp", 0], sigmas=["sig", 0], latent_image=["cond", 1]),
             "dec": node("VAEDecodeTiled", samples=["run", 0], vae=["vae", 0], tile_size=512, overlap=64, temporal_size=24, temporal_overlap=4),
             "adec": node("VAEDecodeAudio", samples=["run", 0], vae=["avae", 0]),
+            "vid": node("CreateVideo", images=["dec", 0], audio=["adec", 0], fps=24.0, bit_depth=8),
+            "save": node("SaveVideo", video=["vid", 0], filename_prefix="AdatechAIGen/clip", format="mp4", codec="auto")}
+
+
+def fasth3(prompt, picture, w, h, seconds, seed, sparse=False):
+    """FastH3 Trim: MiniMax H3 with fewer layers, made for 8 steps. Decoded in tiles so 8 GB is enough."""
+    g = h3(prompt, picture, w, h, seconds, seed)
+    g["unet"] = node("UNETLoader", unet_name="fastvideo_fasth3_trim_8step_int8_convrot.safetensors", weight_dtype="default")
+    g["lora"] = node("MiniMaxH3SigmaShift", model=["unet", 0], shift_video=10.0, shift_audio=3.0)
+    if sparse:              # the shortcut this model was trained with; its fast code is for RTX 30-series and newer
+        g["shift"] = g["lora"]
+        g["lora"] = node("BlockSparseAttention", model=["shift", 0], selection="vsa", start_percent=0.2, end_percent=1.0, dense_blocks="",
+                         min_tokens=12288, extra_tokens=256, sink_conditioning="exact_kv_and_rows", verbose=False)
+        g["lora"]["inputs"]["selection.keep_percent"] = 10.0
+    return g
+
+
+LTX_SIZE = {        # multiples of 64: the first pass works at half size, in steps of 32
+    "draft": ((640, 384), (512, 512)), "balanced": ((896, 512), (704, 704)), "quality": ((1280, 704), (960, 960))}
+
+
+def ltx_size(aspect, quality):
+    wide, square = LTX_SIZE[quality]
+    return square if aspect == "1:1" else wide[::-1] if aspect == "9:16" else wide
+
+
+def ltx_frames(seconds):
+    """LTX makes 8n+1 frames at 24 a second."""
+    return -(-round(seconds * 24) // 8) * 8 + 1
+
+
+def ltx(prompt, picture, w, h, seconds, seed):
+    """LTX-2.5 distilled, as in its official ComfyUI workflow: 8 steps at half size, enlarged, then 3 steps; sound comes with it."""
+    n = ltx_frames(seconds)
+
+    def passes(name, latent, sigmas, seed):
+        return {name + "noise": node("RandomNoise", noise_seed=seed), name + "samp": node("KSamplerSelect", sampler_name="euler_ancestral"),
+                name + "sig": node("ManualSigmas", sigmas=sigmas),
+                name + "guide": node("LTXVDualCFGGuider", model=["unet", 0], positive=["cond", 0], negative=["cond", 1], video_cfg=1.0, audio_cfg=1.0),
+                name + "run": node("SamplerCustomAdvanced", noise=[name + "noise", 0], guider=[name + "guide", 0], sampler=[name + "samp", 0],
+                                   sigmas=[name + "sig", 0], latent_image=latent),
+                name + "split": node("LTXVSeparateAVLatent", av_latent=[name + "run", 0])}
+    return {"unet": node("UNETLoader", unet_name="ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", weight_dtype="default"),
+            "clip": node("CLIPLoader", clip_name="gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", type="ltxv", device="default"),
+            "vae": node("VAELoader", vae_name="ltx-2.5-video-vae-bf16.safetensors"),
+            "avae": node("VAELoader", vae_name="ltx-2.5-audio-vae-bf16.safetensors"),
+            "up": node("LatentUpscaleModelLoader", model_name="ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"),
+            "img": node("LoadImage", image=picture), "first": node("LTXVPreprocess", image=["img", 0], img_compression=18),
+            "pos": node("CLIPTextEncode", clip=["clip", 0], text=prompt),
+            "neg": node("CLIPTextEncode", clip=["clip", 0], text="subtitles, captions, on-screen text, watermark, video game, childish, ugly, distorted face"),
+            "cond": node("LTXVConditioning", positive=["pos", 0], negative=["neg", 0], frame_rate=24.0),
+            "empty": node("EmptyLTXVLatentVideo", width=w // 2, height=h // 2, length=n, batch_size=1),
+            "start": node("LTXVImgToVideoInplace", vae=["vae", 0], image=["first", 0], latent=["empty", 0], strength=0.7, bypass=False),
+            "quiet": node("LTXVEmptyLatentAudio", audio_vae=["avae", 0], frames_number=n, frame_rate=24, batch_size=1),
+            "both": node("LTXVConcatAVLatent", video_latent=["start", 0], audio_latent=["quiet", 0]),
+            **passes("a_", ["both", 0], "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0", seed),
+            "big": node("LTXVLatentUpsampler", samples=["a_split", 0], upscale_model=["up", 0], vae=["vae", 0]),
+            "again": node("LTXVImgToVideoInplace", vae=["vae", 0], image=["first", 0], latent=["big", 0], strength=1.0, bypass=False),
+            "both2": node("LTXVConcatAVLatent", video_latent=["again", 0], audio_latent=["a_split", 1]),
+            **passes("b_", ["both2", 0], "0.85, 0.7250, 0.4219, 0.0", seed + 1),
+            "dec": node("VAEDecodeTiled", samples=["b_split", 0], vae=["vae", 0], tile_size=512, overlap=64, temporal_size=64, temporal_overlap=16),
+            "adec": node("LTXVAudioVAEDecode", samples=["b_split", 1], audio_vae=["avae", 0]),
             "vid": node("CreateVideo", images=["dec", 0], audio=["adec", 0], fps=24.0, bit_depth=8),
             "save": node("SaveVideo", video=["vid", 0], filename_prefix="AdatechAIGen/clip", format="mp4", codec="auto")}
 
@@ -227,11 +290,16 @@ def image(ctx, prompt, refs, w, h, seed, out):
     return _save(_run(graph, ctx, (".png", ".jpg", ".jpeg", ".webp")), out)
 
 
-def video(ctx, prompt, picture, w, h, seconds, seed, out, refs=(), voices=()):
+def video(ctx, prompt, picture, w, h, seconds, seed, out, refs=(), voices=(), model=""):
     s = settings()
 
     def graph():
         name = upload(picture)
+        if model == "ltx":
+            return ltx(prompt, name, w, h, seconds, seed)
+        if model == "fasth3":
+            gpu = hardware.report()["gpu"]
+            return fasth3(prompt, name, w, h, seconds, seed, bool(gpu) and gpu["compute"] >= 8)
         if s["comfy_video_model"] == "custom":
             return custom(s["comfy_video_workflow"], {"PROMPT": prompt, "IMAGE": name, "WIDTH": w, "HEIGHT": h,
                                                       "SECONDS": seconds, "FRAMES": frames(seconds), "SEED": seed})

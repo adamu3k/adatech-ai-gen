@@ -10,7 +10,7 @@ from pathlib import Path
 from studio import media
 
 TMP = Path(tempfile.mkdtemp(prefix="aims-fake-"))
-SEEN = {"jobs": [], "auth_fail": 0, "released": 0, "uploads": 0, "chats": 0}
+SEEN = {"graphs": [], "jobs": [], "auth_fail": 0, "released": 0, "uploads": 0, "chats": 0}
 FAIL = {"video": 0, "image": 0, "bad_json": 0}
 (TMP / "token").write_text("secret-token")
 
@@ -92,6 +92,25 @@ class H(BaseHTTPRequestHandler):
             m = re.search(r"/files/v/(\d+)/(\d+)/([\d.]+)", p)
             if m:
                 return self.out(clip(int(m[1]), int(m[2]), float(m[3])), raw=True)
+        if p == "/system_stats":
+            return self.out({"system": {"comfyui_version": "0.49.0"}})
+        if p.startswith("/object_info/"):
+            return self.out({p.rsplit("/", 1)[1]: {"input": {"required": {}}}})
+        if p == "/upload/image":
+            return self.out({"name": "in.png", "subfolder": ""})
+        if p == "/prompt":
+            SEEN["graphs"].append(json.loads(body)["prompt"])
+            return self.out({"prompt_id": f"g{len(SEEN['graphs'])}"})
+        if p == "/queue":
+            return self.out({"queue_running": [], "queue_pending": []})
+        if p.startswith("/history/"):
+            return self.out({p.rsplit("/", 1)[1]: {"status": {"status_str": "success"}, "outputs": {"save": {"images": [
+                {"filename": p.rsplit("/", 1)[1] + ".mp4", "subfolder": "", "type": "output"}]}}}})
+        if p == "/view":
+            g = SEEN["graphs"][-1]
+            size = g["empty"]["inputs"] if "empty" in g else g["cond"]["inputs"]
+            k = 2 if "empty" in g else 1
+            return self.out(clip(size["width"] * k, size["height"] * k, round(size["length"] / 24, 2)), raw=True)
         if p == "/api/tags":
             return self.out({"models": [{"name": "qwen3.5:9b"}, {"name": "qwen4:35b-a3b"}]})
         if p == "/api/ps":
@@ -103,7 +122,8 @@ class H(BaseHTTPRequestHandler):
                 FAIL["bad_json"] -= 1
                 text = "Sure! {\"title\": "
             else:
-                text = json.dumps(SHOTS if "shots" in v["format"]["properties"] else BIBLE)
+                text = json.dumps(SHOTS if "shots" in v["format"]["properties"] else BIBLE if "scenes" in v["format"]["properties"] else {"ideas": [
+                    {"title": f"Idea {i}", "story": "Amaka finds a letter that proves the shop is hers, and her uncle will do anything to hide it."} for i in range(5)]})
             return self.out(b"".join(json.dumps({"message": {"content": text[i:i + 200]}, "done": i + 200 >= len(text)}).encode() + b"\n"
                                      for i in range(0, len(text), 200)), raw=True)
         if p.endswith(":generateContent"):

@@ -92,7 +92,7 @@ procedure InitializeWizard;
 begin
   Page := CreateCustomPage(wpSelectTasks, 'AI engines', 'The app downloads these when it opens. You don''t need to install anything else.');
   Engines := Box(0, 'Install the AI engines', True);
-  Text(26, 'AI director, Kokoro voices, ComfyUI and the video engine (FreeVideo). Parts that this computer can''t run or already has are left out. On an 8 GB RTX card this is up to 87 GB to download and needs about 110 GB of disk space.', '');
+  Text(26, 'AI director, Kokoro voices, ComfyUI and a video engine that suits your NVIDIA, AMD or Intel card. Parts that this computer can''t run or already has are left out. This is up to 87 GB to download and needs about 110 GB of disk space.', '');
   Accept := Box(92, 'I have read and accept the two licences below', False);
   Text(118, 'The video engine is installed only if you tick this. The MiniMax licence limits use in some countries.', '');
   Text(152, 'MiniMax H3 community licence', 'https://huggingface.co/OpenVDN/vdn-minimax-h3/blob/751739ee5b9e3ac802dca5d5111075fdaeb47885/LICENSE');

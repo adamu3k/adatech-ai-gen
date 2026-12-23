@@ -11,7 +11,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, director, film, hardware, llm, media, services, store, voice
+from . import __version__, config, director, film, finder, hardware, llm, media, services, store, voice
 from .config import WEB, StudioError, http, public_settings, save_settings
 from .engines import comfy, freevideo
 from .jobs import Queue
@@ -33,7 +33,7 @@ def engine_status(fresh=False):
                 "freevideo": {**freevideo.status(), "installed": services.fv_installed(), "ours": services.ours("freevideo")},
                 "comfy": {**comfy.status(), "installed": services.comfy_installed(), "ours": services.ours("comfy")},
                 "ollama": {"running": tags is not None, "models": tags or [], "installed": bool(services.ollama_exe()), "ours": services.ours("ollama")},
-                "kokoro": voice.ready(), "hardware": hardware.report()}, at=time.time())
+                "clips": services.clips_ready(), "kokoro": voice.ready(), "hardware": hardware.report()}, at=time.time())
         return _status["value"]
 
 
@@ -72,7 +72,12 @@ def a_delete(b):
 
 def a_options(b):
     with store.edit(b["id"]) as p:
-        p["options"] = store.clean_options(b.get("options"), p["options"])
+        before = p["options"].get("budget", 0)
+        p["options"] = store.clean_options(b.get("options"), {**store.OPTIONS, **p["options"]})
+        if p["options"]["budget"] != before:            # a new time limit is worked out afresh
+            for _, s in store.shots(p):
+                if s.pop("cut_for_time", False):
+                    s["animate"] = True
         for k in ("title", "story", "logline"):
             if isinstance(b.get(k), str):
                 p[k] = b[k].strip()
@@ -102,6 +107,7 @@ def a_edit(b):
             ids = {c["id"] for c in p["characters"]}
             if isinstance(v.get("animate"), bool):
                 row["animate"] = v["animate"]
+                row.pop("cut_for_time", None)
             if isinstance(v.get("characters"), list):
                 row["characters"] = [c for c in v["characters"] if c in ids]
             if isinstance(v.get("lines"), list):
@@ -235,13 +241,15 @@ def a_setup(b):
 def a_install(b):
     """One click: queue every chosen part. They install one after another and carry on after a restart."""
     rows = {c["id"]: c for c in services.components()["components"]}
-    want = [k for k in ("kokoro", "ollama", "freevideo", "comfy") if k in (b.get("parts") or [])]
+    want = [k for k in ("kokoro", "ollama", "freevideo", "comfy", "ltx", "fasth3") if k in (b.get("parts") or [])]
     if not want:
         raise StudioError("Choose at least one part to install.")
     for k in want:
         if not rows[k]["possible"]:
             raise StudioError(f"{rows[k]['name']}: {rows[k]['why']}")
-    if "freevideo" in want and not public_settings()["h3_license_ok"]:
+    if "ltx" in want and not public_settings()["hf_key_set"]:
+        raise StudioError("Fast clips need a free Hugging Face key. Add it in Setup first.")
+    if ("freevideo" in want or "fasth3" in want) and not public_settings()["h3_license_ok"]:
         if b.get("license") is not True:
             raise StudioError("Read the model licence and tick the box to accept it first.")
         save_settings({"h3_license_ok": True})
@@ -259,6 +267,27 @@ def a_install_all(b):
     return {"parts": parts}
 
 
+def a_find(b):
+    """Look for a story. Only the words typed here are sent, and only to the chosen site."""
+    return {"rows": finder.search(b.get("site"), b.get("words"))}
+
+
+def a_read_story(b):
+    return {"story": finder.read(b.get("site"), b["page"])}
+
+
+def a_ideas(b):
+    """Without words: the ideas made last time. With words: ask the director for new ones."""
+    words = str(b.get("words") or "").strip()[:200]
+    if words:
+        Q.add("ideas", target=words, title="Thinking of stories")
+    try:
+        saved = json.loads((config.data_dir() / "ideas.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {"words": "", "ideas": []}
+    return {**saved, "job": next((j for j in reversed(Q.view()) if j["kind"] == "ideas"), None)}
+
+
 def a_focus(b):
     """The app was opened a second time: bring its window to the front."""
     if WINDOW:
@@ -268,7 +297,7 @@ def a_focus(b):
 
 
 def a_uninstall(b):
-    if Q.installing("ollama", "freevideo", "comfy"):
+    if Q.installing("ollama", "freevideo", "comfy", "ltx", "fasth3"):
         raise StudioError("Wait for the installation to finish or stop it first.")
     services.uninstall(b["part"])
 
