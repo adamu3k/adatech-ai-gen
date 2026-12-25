@@ -3,7 +3,8 @@ const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [..
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const S = {page: "dash", pid: "", tab: "scenes", state: null, view: null, choices: null, settings: null, engines: null, setup: null, prompts: null, sel: "", draft: {}, html: ""};
 const STAGES = {new: "New", script: "Writing", review_script: "Check the script", images: "Drawing", gemini: "Needs pictures", review_images: "Check the pictures", clips: "Making clips", film: "Editing", done: "Finished", stuck: "Needs you"};
-const KINDS = ["ollama", "freevideo", "comfy", "kokoro", "ltx", "fasth3", "vulkan"];
+const KINDS = ["ollama", "freevideo", "comfy", "kokoro", "ltx", "fasth3", "vulkan", "model"];
+const isDeck = o => o && o.kind === "slides";
 const REMOTE = !!document.documentElement.dataset.remote;          // a phone or another computer
 const main = $("#main"), dlg = $("#dlg");
 
@@ -56,7 +57,7 @@ function filmBar(p, v, busy) {
   if (!f || p.stage === "done" || !(p.scenes.length || busy.length)) return "";
   const going = busy.some(j => j.status === "running"), names = {script: "script", pictures: "pictures", clips: "clips", film: "putting it together"};
   const rest = Object.entries(f.parts).filter(([, s]) => s > 5).map(([k, s]) => `${names[k]} ${short(s)}`);
-  return `<div class="whole"><div class="row"><b class="grow">Whole film: ${filmPace(f)}</b>${going && f.left > 30 ? `<span class="small">Ready around ${ends(f.left)}</span>` : ""}</div>${bar({progress: f.done || 0.004})}
+  return `<div class="whole"><div class="row"><b class="grow">Whole project: ${filmPace(f)}</b>${going && f.left > 30 ? `<span class="small">Ready around ${ends(f.left)}</span>` : ""}</div>${bar({progress: f.done || 0.004})}
    <div class="small mut">${rest.length ? `Still to do: ${rest.join(", ")}.` : ""}${f.measured ? "" : " A first guess. It gets exact once this computer has made a few."}${going ? "" : " Time you spend checking isn't counted."}</div></div>`;
 }
 function setupBanner() {
@@ -68,25 +69,31 @@ function setupBanner() {
   if (s && s.director === "ollama" && !e.ollama.models.length && !e.ollama.installed) need.push("the AI director");
   if (/full|comfy|vulkan/.test(e.hardware.level) && !e.clips) need.push("the video engine");
   if (!need.length) return "";
-  return `<div class="notice"><div class="grow"><b>Finish setting up</b><div class="small mut">Not installed yet: ${need.join(" and ")}.</div></div><button class="acc" data-go="setup">Install everything</button></div>`;
+  return `<div class="notice"><div class="grow"><b>Finish setting up</b><div class="small mut">Not installed yet: ${need.join(" and ")}. The computer picks what suits it.</div></div><button class="acc" data-go="models">Install the models</button></div>`;
 }
 const pages = {
   dash() {
     const st = S.state, jobs = st.jobs.filter(j => j.status === "running");
-    return `${updateNotice()}${REMOTE ? phoneUpdate() : ""}${setupBanner()}<div class="hero"><h1>What's your movie about?</h1><textarea id="quick" aria-label="Your story" placeholder="Emeka loses his job. His girlfriend Linda leaves him for a rich chief, not knowing the house she lives in is in Emeka's name...">${esc(S.draft.story)}</textarea>
-     <div class="row" style="margin-top:12px"><button class="acc big" data-do="quick">Continue</button><button class="big ghost" data-go="find">Get a story</button></div></div>
-     ${st.projects.length ? "" : `<div class="notice"><div class="grow"><b>New here?</b><div class="small mut">A one-minute tour shows where everything is.</div></div><button data-do="tour">Show me around</button><button class="ghost" data-go="learn">Read the steps</button></div>`}
+    return `${updateNotice()}${REMOTE ? phoneUpdate() : ""}${setupBanner()}<div class="hero">${kindSwitch()}<h1>${isDeck(S.draft.options) ? "What should the presentation explain?" : "What's your movie about?"}</h1><textarea id="quick" aria-label="${isDeck(S.draft.options) ? "Your topic or notes" : "Your story"}" placeholder="${isDeck(S.draft.options) ? DECK_HINT : `Emeka loses his job. His girlfriend Linda leaves him for a rich chief, not knowing the house she lives in is in Emeka's name...`}">${esc(S.draft.story)}</textarea>
+     <div class="row" style="margin-top:12px"><button class="acc big" data-do="quick">Continue</button>${isDeck(S.draft.options) ? `<button class="big ghost" data-do="openDoc" data-to="quick">Open a document</button>` : `<button class="big ghost" data-go="find">Get a story</button>`}</div></div>
+     ${st.projects.length ? "" : `<div class="notice"><div class="grow"><b>New here?</b><div class="small mut">A one-minute tour shows where everything is.</div></div><button data-do="tour">Show me around</button><button class="ghost" data-go="learn">Read the guide</button></div>`}
      ${jobs.length ? `<div class="card"><h2>Working now</h2>${jobs.map(jobRow).join("")}</div>` : ""}
-     <div class="head" style="margin-bottom:12px"><h2 style="margin:0">Recent movies</h2>${st.projects.length > 8 ? `<button class="sm ghost" data-go="projects">See all</button>` : ""}</div>
-     ${st.projects.length ? projectCards(st.projects.slice(0, 8)) : `<div class="empty"><b>No movies yet</b>Write a story above to make the first one.</div>`}${madeHere()}`;
+     <div class="head" style="margin-bottom:12px"><h2 style="margin:0">Recent projects</h2>${st.projects.length > 8 ? `<button class="sm ghost" data-go="projects">See all</button>` : ""}</div>
+     ${st.projects.length ? projectCards(st.projects.slice(0, 8)) : `<div class="empty"><b>Nothing here yet</b>Write a story or a topic above to make the first one.</div>`}${madeHere()}`;
   },
   projects() {
     const p = S.state.projects;
-    return `<div class="head"><h1>Projects</h1><button class="acc" data-go="new">New movie</button></div>${p.length ? projectCards(p) : `<div class="empty"><b>No movies yet</b><button class="acc" data-go="new">Make the first one</button></div>`}`;
+    return `<div class="head"><h1>Projects</h1><button class="acc" data-go="new">New</button></div>${p.length ? projectCards(p) : `<div class="empty"><b>No movies yet</b><button class="acc" data-go="new">Make the first one</button></div>`}`;
   },
   new() {
     const o = {...S.choices.options, ...S.draft.options};
-    return `<div class="head"><h1>New movie</h1></div><form id="newForm"><div class="card"><label class="f" for="n-story" style="margin-top:0">Your story</label>
+    if (isDeck(o)) return `<div class="head"><h1>New presentation</h1>${kindSwitch()}</div><form id="newForm"><div class="card"><label class="f" for="n-story" style="margin-top:0">Your topic or notes</label>
+     <textarea id="n-story" class="story" name="story" required placeholder="${DECK_HINT}">${esc(S.draft.story)}</textarea>
+     <div class="row"><button type="button" class="sm" data-do="openDoc" data-to="n-story">Open a document</button><span class="small mut">Word or text. Numbers in your notes can become charts.</span></div>
+     <label class="f" for="n-title">Title</label><input id="n-title" name="title" placeholder="Leave empty and the AI chooses one" value="${esc(S.draft.title)}"></div>
+     <div class="card"><h2>Look and sound</h2>${optionFields(o)}</div>
+     <div class="row end"><button type="button" data-do="create" data-auto="0">Save without starting</button><button class="acc big" type="button" data-do="create" data-auto="1">Make the presentation</button></div></form>`;
+    return `<div class="head"><h1>New movie</h1>${kindSwitch()}</div><form id="newForm"><div class="card"><label class="f" for="n-story" style="margin-top:0">Your story</label>
      <textarea id="n-story" class="story" name="story" required placeholder="One paragraph is enough. Say who is in it, what goes wrong and how it ends.">${esc(S.draft.story)}</textarea>
      <div class="row"><button type="button" class="sm" data-do="openDoc" data-to="n-story">Open a document</button><span class="small mut">Word or text</span></div>
      <label class="f" for="n-title">Title</label><input id="n-title" name="title" placeholder="Leave empty and the director chooses one" value="${esc(S.draft.title)}"></div>
@@ -98,7 +105,7 @@ const pages = {
     const off = S.state.paused;
     return `<div class="head"><h1>Queue</h1><div class="row">${d.length ? `<button class="ghost" data-do="clearQueue">Clear finished</button>` : ""}<button class="${off ? "acc" : ""}" data-do="pauseQueue" data-op="${off ? "resume" : "pause"}">${off ? "Go on" : "Pause"}</button></div></div>${off ? `<div class="notice"><div class="grow"><b>The queue is paused</b><div class="small mut">Downloads go on. Press Go on to continue with your films.</div></div></div>` : ""}<div class="card">${a.length ? a.map(jobRow).join("") : `<p class="mut">Nothing is waiting.</p>`}</div>${d.length ? `<div class="card"><h2>Finished</h2>${d.map(jobRow).join("")}</div>` : ""}`;
   },
-  find: findPage, learn: learnPage, setup: setupPage, settings: settingsPage, project: projectPage
+  find: findPage, learn: learnPage, models: modelsPage, setup: setupPage, settings: settingsPage, project: projectPage
 };
 function jobRow(j) {
   const film = S.state.projects.find(p => p.id === j.pid), k = {done: "ok", failed: "bad", running: "warn"}[j.status] || "";
@@ -109,12 +116,34 @@ function jobRow(j) {
    ${live(j) ? `<button class="sm" data-do="cancel" data-id="${j.id}">Stop</button>` : j.status === "done" && j.ended > j.started ? `<span class="mut small">${clock(j.ended - j.started)}</span>` : ""}</div>`;
 }
 
+const DECK_HINT = "How to save money on a small income. Three habits: save first, buy together, avoid quick loans. For market women in Kaduna.";
+const kindSwitch = () => `<div class="switch" role="group" aria-label="What to make"><button type="button" data-do="kind" data-id="movie" class="${isDeck(S.draft.options) ? "" : "on"}" aria-pressed="${!isDeck(S.draft.options)}">Movie</button><button type="button" data-do="kind" data-id="slides" class="${isDeck(S.draft.options) ? "on" : ""}" aria-pressed="${isDeck(S.draft.options)}">Presentation</button></div>`;
+const theme = o => S.choices.themes[o.theme] || S.choices.themes.night;
+function deckFields(o, sel, chk) {
+  const styles = Object.entries(S.choices.styles), mins = [["1", "Summary, about 1 minute"], ["3", "Normal, about 3 minutes"], ["8", "Long, about 8 minutes"], ["15", "Lesson, about 15 minutes"], ["30", "Course, about 30 minutes"]];
+  if (!mins.some(m => +m[0] === o.minutes)) mins.push([String(o.minutes), `${o.minutes} minutes`]);
+  return `<div class="cols">${sel("minutes", "Length", mins)}${sel("theme", "Colours", Object.entries(S.choices.themes).map(([k, v]) => [k, v[0]]))}
+   ${sel("style", "Pictures look like", [...styles.filter(x => /^slide/.test(x[0])), ...styles.filter(x => !/^slide/.test(x[0]))])}
+   ${sel("drawn_by", "Who makes the pictures", [["auto", "This app"], ["hand", "I bring them (Gemini, my photos)"], ["none", "No pictures, words only (fastest)"]])}
+   ${sel("aspect", "Shape", [["16:9", "Wide 16:9 (screen, YouTube)"], ["9:16", "Tall 9:16 (TikTok, Reels)"], ["1:1", "Square 1:1"]])}
+   ${sel("export", "Finished video", [["1080p", "1080p"], ["720p", "720p"]])}
+   <div><label class="f" for="o-presenter">Presented by</label><input id="o-presenter" data-opt="presenter" placeholder="Your name (optional)" value="${esc(o.presenter)}"></div>
+   <div><label class="f" for="o-language">Language</label><input id="o-language" data-opt="language" value="${esc(o.language)}"></div>
+   ${sel("narrator_voice", "Voice", Object.entries(S.choices.voices))}
+   ${o.moving ? sel("quality", "Clip quality", [["draft", "Draft, fastest"], ["balanced", "Balanced"], ["quality", "High, slowest"]]) : ""}</div>
+   <div class="themes">${Object.entries(S.choices.themes).map(([k, t]) => `<button type="button" data-do="theme" data-id="${k}" class="${k === o.theme ? "on" : ""}" style="background:#${t[1]};color:#${t[2]}"><i style="background:#${t[4]}"></i>${t[0]}</button>`).join("")}</div>
+   ${o.style === "custom" ? `<label class="f" for="o-style_text">Describe your style</label><textarea id="o-style_text" data-opt="style_text">${esc(o.style_text)}</textarea>` : ""}
+   <div class="cols" style="margin-top:8px"><div>${chk("moving", "Bring the pictures to life with AI clips (much slower)")}${chk("subtitles", "Subtitles")}</div>
+   <div>${chk("approve_script", "Let me check the slides first")}${chk("approve_images", "Let me check the pictures before the video is made")}</div></div>
+   <p class="mut small">Words, charts and pictures move in as the voice explains them. You also get a PowerPoint file.</p>`;
+}
 function optionFields(o) {
   const sel = (k, name, rows) => `<div><label class="f" for="o-${k}">${name}</label><select id="o-${k}" data-opt="${k}">${opt(rows, String(o[k]))}</select></div>`;
   const chk = (k, t) => `<label class="c"><input type="checkbox" data-opt="${k}"${o[k] ? " checked" : ""}><span>${t}</span></label>`;
+  if (isDeck(o)) return deckFields(o, sel, chk);
   const mins = [0.5, 1, 2, 3, 5, 8, 10, 15, 20, 30, 45, 60].map(m => [String(m), m < 1 ? "30 seconds" : m === 1 ? "1 minute" : `${m} minutes`]);
   if (!mins.some(m => +m[0] === o.minutes)) mins.push([String(o.minutes), `${o.minutes} minutes`]);
-  return `<div class="cols">${sel("style", "Style", Object.entries(S.choices.styles))}
+  return `<div class="cols">${sel("style", "Style", Object.entries(S.choices.styles).filter(x => !/^slide/.test(x[0]) || x[0] === o.style))}
    ${sel("minutes", "Length", mins)}${sel("aspect", "Shape", [["16:9", "Wide 16:9 (YouTube)"], ["9:16", "Tall 9:16 (TikTok, Reels)"], ["1:1", "Square 1:1"]])}
    ${sel("quality", "Clip quality", [["draft", "Draft, fastest"], ["balanced", "Balanced"], ["quality", "High, slowest"]])}
    ${sel("budget", "Time for making clips", [["0", "As long as it takes"], ["30", "About 30 minutes"], ["60", "About 1 hour"], ["120", "About 2 hours"], ["480", "Overnight, 8 hours"]])}
@@ -140,45 +169,53 @@ function readOptions(root) {
 function projectPage() {
   const v = S.view;
   if (!v || v.project.id !== S.pid) return `<p class="mut">Opening…</p>`;
-  const p = v.project, shots = p.scenes.flatMap(s => s.shots), busy = v.jobs.filter(live), n = f => shots.filter(f).length;
-  const made = [p.scenes.length && p.scenes.every(s => s.shots.length) && (p.script_ok || !p.options.approve_script), shots.length && !n(s => !s.image), shots.length && !n(s => s.animate && !s.clip), p.films.length];
-  const now = made.findIndex(x => !x), tabs = [["story", "Story"], ["cast", p.characters.length ? `Cast (${p.characters.length})` : "Cast"], ["scenes", shots.length ? `Shots (${shots.length})` : "Shots"], ["gemini", "Gemini pictures"], ["film", "Film"], ["options", "Options"]];
-  const steps = [["Script", p.scenes.length ? `${p.scenes.filter(s => s.shots.length).length} of ${p.scenes.length} scenes` : "Not written"], ["Pictures", shots.length ? `${n(s => s.image)} of ${shots.length}` : ""], ["Clips", shots.length ? `${n(s => s.clip)} of ${n(s => s.animate)}` : ""], ["Film", p.films.length ? "Ready" : ""]];
+  const p = v.project, deck = isDeck(p.options), shots = p.scenes.flatMap(s => s.shots), busy = v.jobs.filter(live), n = f => shots.filter(f).length;
+  const made = [p.scenes.length && p.scenes.every(s => s.shots.length) && (p.script_ok || !p.options.approve_script), shots.length && (!n(s => !s.image) || p.options.drawn_by === "none"), ...(deck && !n(s => s.animate) ? [] : [shots.length && !n(s => s.animate && !s.clip)]), p.films.length];
+  const now = made.findIndex(x => !x), word = deck ? "Slides" : "Shots", tabs = [["story", deck ? "Topic" : "Story"], ...(deck ? [] : [["cast", p.characters.length ? `Cast (${p.characters.length})` : "Cast"]]), ["scenes", shots.length ? `${word} (${shots.length})` : word], ["gemini", "Gemini pictures"], ["film", deck ? "Video and PowerPoint" : "Film"], ["options", "Options"]];
+  const steps = [[deck ? "Slides" : "Script", p.scenes.length ? `${p.scenes.filter(s => s.shots.length).length} of ${p.scenes.length} ${deck ? "parts" : "scenes"}` : "Not written"], ["Pictures", p.options.drawn_by === "none" ? "Not used" : shots.length ? `${n(s => s.image)} of ${shots.length}` : ""], ...(deck && !n(s => s.animate) ? [] : [["Clips", shots.length ? `${n(s => s.clip)} of ${n(s => s.animate)}` : ""]]), [deck ? "Video" : "Film", p.films.length ? "Ready" : ""]];
   let act = "";
-  if (p.stage === "review_script") act = `<div class="notice"><div class="grow"><b>Check the script</b><div class="small mut">Change anything you like, then continue. Pictures are drawn next.</div></div><button class="go" data-do="approve" data-what="script">Approve and draw pictures</button></div>`;
-  else if (p.stage === "review_images") act = `<div class="notice"><div class="grow"><b>Check the pictures</b><div class="small mut">Redraw or replace any you don't like. Clips take the longest${v.estimate.seconds ? `: ${span(v.estimate.seconds)} for this film${v.estimate.measured ? "" : " (a rough guess until the first clips are done)"}` : ""}.</div></div><button class="go" data-do="approve" data-what="images">Approve and make clips</button></div>`;
+  if (p.stage === "review_script") act = `<div class="notice"><div class="grow"><b>Check the ${deck ? "slides" : "script"}</b><div class="small mut">Change anything you like, then continue.${p.options.drawn_by === "none" ? "" : " Pictures come next."}</div></div><button class="go" data-do="approve" data-what="script">${p.options.drawn_by === "none" ? "Approve and make the video" : p.options.drawn_by === "hand" ? "Approve and bring pictures" : "Approve and draw pictures"}</button></div>`;
+  else if (p.stage === "review_images") act = `<div class="notice"><div class="grow"><b>Check the pictures</b><div class="small mut">Redraw or replace any you don't like.${deck && !n(s => s.animate) ? "" : ` Clips take the longest${v.estimate.seconds ? `: ${span(v.estimate.seconds)} for this film${v.estimate.measured ? "" : " (a rough guess until the first clips are done)"}` : ""}.`}</div></div><button class="go" data-do="approve" data-what="images">${deck && !n(s => s.animate) ? "Approve and make the video" : "Approve and make clips"}</button></div>`;
   else if (p.notice) act = `<div class="notice ${/stuck/.test(p.stage) || /stopped|couldn't/.test(p.notice) ? "bad" : ""}"><div class="grow">${esc(p.notice)}</div>${p.stage === "gemini" && S.tab !== "gemini" ? `<button class="sm acc" data-tab="gemini">Open Gemini pictures</button>` : /Setup/.test(p.notice) ? `<button class="sm" data-go="setup">Open Setup</button>` : ""}</div>`;
   const run = busy.find(j => j.status === "running") || busy[0];
-  return `<div class="head"><div class="grow"><button class="link" data-go="projects">Projects</button><h1>${esc(p.title || "Untitled movie")}</h1><p>${esc(p.logline)}</p></div>
+  return `<div class="head"><div class="grow"><button class="link" data-go="projects">Projects</button><h1>${esc(p.title || (deck ? "Untitled presentation" : "Untitled movie"))}</h1><p>${esc(p.logline)}</p></div>
     <div class="row">${busy.length ? `<button data-do="stop">Stop</button>` : p.stage !== "done" && !/review/.test(p.stage) ? `<button class="acc" data-do="autopilot">${p.scenes.length ? "Carry on" : "Start"} automatically</button>` : ""}${REMOTE ? "" : `<button class="ghost" data-do="folder">Show files</button>`}<button class="ghost del" data-do="deleteProject">Delete</button></div></div>
-   <div class="card"><div class="steps">${steps.map(([t, d], i) => `<div class="step ${made[i] ? "done" : i === now ? "now" : ""}"><b>${t}</b><span class="mut small">${d || "&nbsp;"}</span></div>`).join("")}</div>${filmBar(p, v, busy)}
+   <div class="card"><div class="steps" style="--n:${steps.length}">${steps.map(([t, d], i) => `<div class="step ${made[i] ? "done" : i === now ? "now" : ""}"><b>${t}</b><span class="mut small">${d || "&nbsp;"}</span></div>`).join("")}</div>${filmBar(p, v, busy)}
    ${run ? `<div style="margin-top:12px" class="small"><b>${esc(run.title)}</b> <span class="mut">${esc(run.note)}${busy.length > 1 ? `, ${busy.length - 1} more waiting` : ""}</span>${bar(run)}<div class="mut">${pace(run)}</div></div>` : ""}</div>${act}
    <div class="tabs" role="tablist">${tabs.map(([k, t]) => `<button role="tab" data-tab="${k}" class="${S.tab === k ? "on" : ""}" aria-selected="${S.tab === k}">${t}</button>`).join("")}</div>${tabsHtml[S.tab](p, v)}`;
 }
 const who = (p, id) => (p.characters.find(c => c.id === id) || {name: "?"}).name;
 const working = (v, id) => v.jobs.find(j => live(j) && j.target === id);
 const tabsHtml = {
-  story: p => `<div class="card"><label class="f" for="p-title" style="margin-top:0">Title</label><input id="p-title" value="${esc(p.title)}"><label class="f" for="p-story">Story</label><textarea id="p-story" class="story">${esc(p.story)}</textarea>
-    <div class="row" style="margin-top:12px"><button data-do="saveStory">Save</button><button data-do="rewrite">${p.scenes.length ? "Write the script again" : "Write the script"}</button></div></div>
-    <div class="card"><h2>Use another chatbot as the director</h2><p class="mut">Copy the instructions into ChatGPT, Gemini or Claude, then paste its whole answer here.</p>
-    <div class="row" style="margin:10px 0"><button data-do="handoff">Copy instructions</button></div><textarea id="paste" aria-label="The chatbot's answer" placeholder="Paste the answer here"></textarea><div class="row" style="margin-top:10px"><button data-do="importScript">Use this script</button></div></div>
-    ${p.scenes.length ? `<div class="card"><h2>Screenplay</h2><div class="row"><button data-do="screenplay">Read it</button></div></div>` : ""}`,
+  story: p => `<div class="card"><label class="f" for="p-title" style="margin-top:0">Title</label><input id="p-title" value="${esc(p.title)}"><label class="f" for="p-story">${isDeck(p.options) ? "Topic or notes" : "Story"}</label><textarea id="p-story" class="story">${esc(p.story)}</textarea>
+    <div class="row" style="margin-top:12px"><button data-do="saveStory">Save</button><button data-do="rewrite">${isDeck(p.options) ? (p.scenes.length ? "Write the slides again" : "Write the slides") : p.scenes.length ? "Write the script again" : "Write the script"}</button></div></div>
+    <div class="card"><h2>Use Gemini or another chatbot as the writer</h2><p class="mut">Copy the instructions into ChatGPT, Gemini or Claude, then paste its whole answer here.</p>
+    <div class="row" style="margin:10px 0"><button data-do="handoff">Copy instructions</button></div><textarea id="paste" aria-label="The chatbot's answer" placeholder="Paste the answer here"></textarea><div class="row" style="margin-top:10px"><button data-do="importScript">Use this answer</button></div></div>
+    ${p.scenes.length ? `<div class="card"><h2>${isDeck(p.options) ? "All words on one page" : "Screenplay"}</h2><div class="row"><button data-do="screenplay">Read it</button></div></div>` : ""}`,
   cast: (p, v) => p.characters.length ? `<div class="row" style="margin-bottom:14px"><button data-do="make" data-what="cast">Draw everyone missing</button></div><div class="cast">${p.characters.map(c => `<div class="shot"><button class="pic" data-do="see" data-file="${esc(c.image)}" ${c.image ? "" : "disabled"}>${c.image ? `<img src="${media(c.image)}" alt="${esc(c.name)}">` : working(v, c.id) ? "Drawing…" : "No picture yet"}</button>
      <div class="tx"><b>${esc(c.name)}</b><span class="mut">${esc(c.role)}</span><span>${esc([c.look, c.clothes].filter(Boolean).map(t => t.replace(/[.\s]+$/, "")).join(". "))}.</span><span class="mut small">${esc(S.choices.voices[c.voice_id] || "")}${c.voice_file ? ", has a voice sample" : ""}</span>
      <div class="acts"><button class="sm" data-do="editCast" data-id="${c.id}">Edit</button><button class="sm" data-do="one" data-what="cast" data-id="${c.id}">${c.image ? "Redraw" : "Draw"}</button><button class="sm" data-do="own" data-id="${c.id}">Use my picture</button><button class="sm" data-do="tryVoice" data-id="${c.id}">Hear voice</button></div></div></div>`).join("")}</div>` : none(),
-  scenes: (p, v) => p.scenes.length ? `<div class="row" style="margin-bottom:14px"><button data-do="make" data-what="images">Draw missing pictures</button><button data-do="make" data-what="clips">Make missing clips</button></div>` + p.scenes.map((s, i) => `<div class="card"><div class="row top"><div class="grow"><h2 style="margin-bottom:2px">Scene ${i + 1}: ${esc(s.title)}</h2><p class="mut small">${esc((p.locations.find(l => l.id === s.location) || {}).name)}, ${esc(s.time)}. ${esc(s.summary)}</p></div>
-     <button class="sm" data-do="editScene" data-id="${s.id}">Edit scene</button><button class="sm" data-do="rewriteScene" data-id="${s.id}">Rewrite</button><button class="sm" data-do="addShot" data-id="${s.id}">Add shot</button></div>
-     ${s.shots.length ? `<div class="shots" style="margin-top:12px">${s.shots.map(x => shotCard(p, v, x)).join("")}</div>` : `<p class="mut">${working(v, s.id) ? "Writing this scene…" : "No shots yet."}</p>`}</div>`).join("") : none(),
+  scenes: (p, v) => p.scenes.length ? `<div class="row" style="margin-bottom:14px"><button data-do="make" data-what="images">Draw missing pictures</button>${!isDeck(p.options) || p.options.moving ? `<button data-do="make" data-what="clips">Make missing clips</button>` : ""}</div>` + p.scenes.map((s, i) => `<div class="card"><div class="row top"><div class="grow"><h2 style="margin-bottom:2px">${isDeck(p.options) ? "Part" : "Scene"} ${i + 1}: ${esc(s.title)}</h2><p class="mut small">${isDeck(p.options) ? "" : `${esc((p.locations.find(l => l.id === s.location) || {}).name)}, ${esc(s.time)}. `}${esc(s.summary)}</p></div>
+     ${isDeck(p.options) ? "" : `<button class="sm" data-do="editScene" data-id="${s.id}">Edit scene</button>`}<button class="sm" data-do="rewriteScene" data-id="${s.id}">Rewrite</button><button class="sm" data-do="addShot" data-id="${s.id}">${isDeck(p.options) ? "Add slide" : "Add shot"}</button></div>
+     ${s.shots.length ? `<div class="shots" style="margin-top:12px">${s.shots.map(x => shotCard(p, v, x)).join("")}</div>` : `<p class="mut">${working(v, s.id) ? "Writing…" : "Nothing here yet."}</p>`}</div>`).join("") : none(),
   gemini: geminiTab, film: filmTab,
   options: p => `<div class="card">${optionFields(p.options)}<div class="row" style="margin-top:14px"><button class="acc" data-do="saveOptions">Save options</button></div><p class="mut small">Pictures and clips that are already made stay as they are.</p></div>`
 };
-const none = () => `<div class="empty"><b>No script yet</b><button class="acc" data-do="autopilot">Write it for me</button></div>`;
+const none = () => `<div class="empty"><b>${isDeck(proj().options) ? "No slides yet" : "No script yet"}</b><button class="acc" data-do="autopilot">Write it for me</button></div>`;
+function slideCard(p, v, x) {
+  const j = working(v, x.id), bad = (p.failed || {})[x.id], d = x.slide, t = theme(p.options), full = /cover|end|quote|picture/.test(d.layout), top = Math.max(1, ...d.bars.map(b => b.value));
+  const words = `${d.layout === "number" ? `<b class="big" style="color:#${t[4]}">${esc(d.number)}</b>` : ""}<b>${esc(d.heading)}</b>${d.layout === "chart" ? d.bars.map(b => `<span class="b">${esc(b.label)}<i style="width:${100 * b.value / top}%;background:#${t[4]}"></i></span>`).join("") : d.points.map(q => `<span>${esc(q)}</span>`).join("")}`;
+  return `<div class="shot"><button class="pic slide ${full ? "full" : ""} ${d.layout}" data-do="editSlide" data-id="${x.id}" aria-label="Edit slide: ${esc(d.heading)}" style="background-color:#${t[1]};color:#${t[2]}">${x.image ? `<img loading="lazy" src="${media(x.image)}" alt="">` : ""}<span class="w">${words}</span>${j ? `<span class="pill acc">${j.status === "running" ? `${pct(j.progress)}%` : "waiting"}</span>` : ""}</button>
+   <div class="tx"><span class="mut small">${esc(S.choices.layouts[d.layout])}, ${Math.round(x.seconds)} s${x.image || p.options.drawn_by === "none" ? "" : ", no picture yet"}</span><span class="line">${esc(x.narration)}</span>${bad ? `<span class="err small">${esc(bad)}</span>` : ""}
+   <div class="acts"><button class="sm" data-do="editSlide" data-id="${x.id}">Edit</button><button class="sm" data-do="one" data-what="images" data-id="${x.id}">${x.image ? "Redraw" : "Draw"}</button><button class="sm" data-do="own" data-id="${x.id}">Use my picture</button>${x.image ? `<button class="sm" data-do="versions" data-id="${x.id}">Versions</button>` : ""}${x.image && p.options.moving ? `<button class="sm" data-do="one" data-what="clips" data-id="${x.id}">${x.clip ? "Remake clip" : "Make clip"}</button>` : ""}</div></div></div>`;
+}
 function shotCard(p, v, x) {
+  if (x.slide) return slideCard(p, v, x);
   const j = working(v, x.id), bad = (p.failed || {})[x.id];
   return `<div class="shot"><button class="pic" data-do="see" data-file="${esc(x.clip || x.image)}" ${x.image ? "" : "disabled"}>${x.image ? `<img loading="lazy" src="${media(x.image)}" alt="${esc(x.label)}">` : j ? "" : x.follows ? "Carries on from the shot before" : "No picture yet"}<span class="pill ${j ? "acc" : x.clip_kind === "ai" ? "ok" : ""}">${x.label}${j ? (j.status === "running" ? ` ${pct(j.progress)}%` : " waiting") : x.clip ? (x.clip_kind === "ai" ? " clip" : " moving still") : ""}</span></button>
    <div class="tx"><span class="mut small">${esc(x.framing)}, ${esc(x.camera)}, ${x.seconds.toFixed(1)} s${x.animate ? "" : x.cut_for_time ? ", still to save time" : ", still"}</span><span>${esc(x.action || x.picture)}</span>
    ${x.lines.map(l => `<span class="line"><b>${esc(who(p, l.speaker))}</b> ${esc(l.text)}</span>`).join("")}${x.narration ? `<span class="line"><b>Narrator</b> ${esc(x.narration)}</span>` : ""}${bad ? `<span class="err small">${esc(bad)}</span>` : ""}
-   <div class="acts"><button class="sm" data-do="editShot" data-id="${x.id}">Edit</button><button class="sm" data-do="one" data-what="images" data-id="${x.id}">${x.image ? "Redraw" : "Draw"}</button><button class="sm" data-do="own" data-id="${x.id}">Use my picture</button>${x.image ? `<button class="sm" data-do="one" data-what="clips" data-id="${x.id}">${x.clip ? "Remake clip" : "Make clip"}</button>` : ""}</div></div></div>`;
+   <div class="acts"><button class="sm" data-do="editShot" data-id="${x.id}">Edit</button><button class="sm" data-do="one" data-what="images" data-id="${x.id}">${x.image ? "Redraw" : "Draw"}</button><button class="sm" data-do="own" data-id="${x.id}">Use my picture</button>${x.image ? `<button class="sm" data-do="versions" data-id="${x.id}">Versions</button><button class="sm" data-do="one" data-what="clips" data-id="${x.id}">${x.clip ? "Remake clip" : "Make clip"}</button>` : ""}</div></div></div>`;
 }
 function geminiTab(p) {
   if (!p.scenes.length) return none();
@@ -193,11 +230,12 @@ function geminiTab(p) {
     ${r.attach.map(a => `<button class="att" data-do="copyPic" data-file="${esc(a.image)}" title="Copy this picture for Gemini"><img src="${media(a.image)}" alt="">Copy ${esc(a.name.replace("CAST_", ""))}</button>`).join("")}</div></div></div>`).join("")}`;
 }
 function filmTab(p, v) {
-  const f = p.films[0], shots = p.scenes.flatMap(s => s.shots);
+  const deck = isDeck(p.options), f = p.films[0], shots = p.scenes.flatMap(s => s.shots);
   if (!shots.length) return none();
-  return `<div class="two"><div>${f ? `<video class="film" controls preload="metadata" src="${media(f.file)}#t=0.8"></video><div class="row" style="margin:12px 0"><b>${esc(p.title)}</b><span class="mut">${clock(f.seconds)}</span><span class="grow"></span>${REMOTE ? `<a class="btn" href="/media/${S.pid}/${esc(f.file)}" download="${esc(f.file.split("/").pop())}">Save to this device</a>` : `<button data-do="showFile" data-file="${esc(f.file)}">Show the file</button>`}</div>` : `<div class="empty"><b>The film isn't made yet</b>It is put together when the clips are ready.</div>`}
+  return `<div class="two"><div>${f ? `<video class="film" controls preload="metadata" src="${media(f.file)}#t=0.8"></video><div class="row" style="margin:12px 0"><b>${esc(p.title)}</b><span class="mut">${clock(f.seconds)}</span><span class="grow"></span>${REMOTE ? `<a class="btn" href="/media/${S.pid}/${esc(f.file)}" download="${esc(f.file.split("/").pop())}">Save to this device</a>` : `<button data-do="showFile" data-file="${esc(f.file)}">Show the file</button>`}</div>` : `<div class="empty"><b>${deck ? "The video isn't made yet" : "The film isn't made yet"}</b>${deck ? "You can make it now, even without pictures." : "It is put together when the clips are ready."}</div>`}
     ${p.films.length > 1 ? `<div class="card"><h2>Earlier versions</h2>${p.films.slice(1, 8).map(x => `<div class="item"><span class="grow">${esc(x.file.split("/").pop())}, ${clock(x.seconds)}</span><button class="sm" data-do="see" data-file="${esc(x.file)}">Watch</button></div>`).join("")}</div>` : ""}</div>
-   <div class="card"><h2>Put it together</h2><button class="acc" data-do="makeFilm">${f ? "Make the film again" : "Make the film now"}</button><p class="mut small">Shots without a clip use a moving picture.</p>
+   <div class="card"><h2>Put it together</h2><button class="acc" data-do="makeFilm">${deck ? (f ? "Make the video again" : "Make the video now") : f ? "Make the film again" : "Make the film now"}</button><p class="mut small">${deck ? "Uses the slides as they are now." : "Shots without a clip use a moving picture."}</p>
+    ${deck ? `<h2 style="margin-top:18px">PowerPoint</h2><button data-do="powerpoint">Save as PowerPoint</button><p class="mut small">The same slides, which you can change in PowerPoint, Google Slides or LibreOffice. What the voice says is in the notes.</p>` : ""}
     ${v.parts > 1 ? `<label class="f" for="part">Only one part</label><div class="row"><select id="part" class="grow" style="width:auto">${Array.from({length: v.parts}, (_, i) => `<option value="${i + 1}">Part ${i + 1}</option>`).join("")}</select><button data-do="makePart">Make part</button></div>` : ""}
     <label class="f">Music</label><div class="row"><span class="grow mut">${p.options.music ? "Added" : "None"}</span><button class="sm" data-do="music">${p.options.music ? "Replace" : "Add music"}</button>${p.options.music ? `<button class="sm" data-do="noMusic">Remove</button>` : ""}</div>
     ${p.options.music ? `<label class="f" for="mv">Music volume</label><input id="mv" type="range" min="2" max="60" value="${p.options.music_volume}" data-do="musicVolume">` : ""}</div></div>`;
@@ -207,17 +245,18 @@ function filmTab(p, v) {
 function setupPage() {
   const v = S.setup;
   if (!v) { load.setup(); return `<div class="head"><h1>Setup</h1></div><p class="mut">Checking this computer…</p>`; }
-  const s = v.setup, hw = s.hardware, jobs = S.state.jobs, busy = jobs.filter(j => live(j) && s.components.some(c => c.id === j.kind));
+  const s = v.setup, usb = s.drives.find(d => s.folder.toUpperCase().startsWith(d.drive) && d.usb), hw = s.hardware, jobs = S.state.jobs, busy = jobs.filter(j => live(j) && s.components.some(c => c.id === j.kind));
   S.parts ??= Object.fromEntries(s.components.map(c => [c.id, c.pick && !c.ready]));
   const want = s.components.filter(c => S.parts[c.id] && !c.ready && c.possible), dl = want.reduce((a, c) => a + c.download_gb, 0), disk = want.reduce((a, c) => a + c.disk_gb, 0), short = disk > s.free_gb;
   const lic = want.some(c => c.license) && !v.license_ok;
-  return `<div class="head"><div><h1>Setup</h1><p>Everything installs here and runs in the background. You don't need to open any other app.</p></div></div>
+  return `<div class="head"><div><h1>Setup</h1><p>Everything installs here and runs in the background. You don't need to open any other app.</p></div><button data-go="models">Choose models one by one</button></div>
+   ${s.lost ? `<div class="notice bad"><div class="grow"><b>Disk ${s.lost} isn't connected</b><div class="small">Your models are on it. Plug it in and open this page again, or choose another disk below and install there.</div></div></div>` : ""}
    ${cardsCard(hw, v, busy)}
    <div class="card">${s.components.map(c => {
      const j = jobs.filter(x => x.kind === c.id).pop(), on = j && live(j);
      return `<div class="item"><input type="checkbox" aria-label="Install ${esc(c.name)}" data-part="${c.id}" ${c.ready ? "checked disabled" : !c.possible || busy.length ? "disabled" : ""} ${S.parts[c.id] ? "checked" : ""}><div class="grow"><b>${esc(c.name)}</b> <span class="mut small">${esc(c.what)}</span>${on ? `${j.status === "running" ? bar(j) : ""}<div class="small mut">${esc(j.note || "Waiting")}</div>` : j && j.status === "failed" && !c.ready ? `<div class="small err pre">${esc(j.error)}</div>` : c.why && !c.ready ? `<div class="small mut">${esc(c.why)}</div>` : ""}${c.key && !c.ready && c.possible && !on ? hfKey() : ""}</div>
       ${c.ready ? `<span class="pill ok">Installed</span>${c.own ? `<button class="sm ghost" data-do="uninstall" data-id="${c.id}">Remove</button>` : ""}` : on ? `<button class="sm" data-do="cancel" data-id="${j.id}">Stop</button>` : `<span class="mut small">${c.download_gb} GB</span>`}</div>`; }).join("")}
-    <div class="row" style="margin-top:14px">${s.drives.length > 1 ? `<label class="small" for="drive">Install on</label><select id="drive" style="width:auto" ${busy.length ? "disabled" : ""}>${s.drives.map(d => `<option value="${d.drive}" ${s.folder.toUpperCase().startsWith(d.drive) ? "selected" : ""}>${d.drive} ${d.free_gb} GB free</option>`).join("")}</select>` : ""}<span class="grow mut small">${want.length ? `${dl.toFixed(1)} GB to download, about ${disk} GB of disk space. ` : ""}<span class="${short ? "err" : ""}">${s.free_gb} GB free.</span></span></div>
+    <div class="row" style="margin-top:14px">${s.drives.length > 1 ? `<label class="small" for="drive">Install on</label><select id="drive" style="width:auto" ${busy.length ? "disabled" : ""}>${s.drives.map(d => `<option value="${d.drive}" ${s.folder.toUpperCase().startsWith(d.drive) ? "selected" : ""}>${d.drive} ${d.free_gb} GB free${d.usb ? " (USB)" : ""}</option>`).join("")}</select>` : ""}<span class="grow mut small">${want.length ? `${dl.toFixed(1)} GB to download, about ${disk} GB of disk space. ` : ""}<span class="${short ? "err" : ""}">${s.free_gb} GB free.</span>${usb ? " This is a USB disk: keep it plugged in while you make films. Loading takes longer than from a built-in disk." : ""}</span></div>
     ${lic ? `<label class="c"><input type="checkbox" id="lic" ${S.lic ? "checked" : ""}><span>I have read and accept the ${s.licenses.map(l => `<a href="${esc(l[1])}" target="_blank" rel="noopener">${esc(l[0])}</a>`).join(" and the ")}. The MiniMax licence limits use in some countries, so check that yours is allowed.</span></label>` : ""}
     <div class="row" style="margin-top:8px"><button class="acc big" data-do="install" ${!want.length || busy.length ? "disabled" : ""}>${busy.length ? "Installing…" : want.length ? "Install" : "Nothing to install"}</button></div>
     ${busy.length ? allDownloads(s, v, busy) : ""}
@@ -310,21 +349,49 @@ function useText(title, text, adapt) {
 }
 
 // ---- learning the app -------------------------------------------------------------------------------------------
+// ---- models -----------------------------------------------------------------------------------------------------
+function modelRow(r) {
+  const j = S.state.jobs.filter(x => r.id.startsWith("write:") || /^(klein8|zimage)$/.test(r.id) ? x.kind === "model" && x.target === r.id : x.kind === r.part).pop(), on = j && live(j) && !r.ready;
+  const tag = r.using ? `<span class="pill ok">In use</span>` : r.ready && r.id !== "hand" && r.id !== "still" ? `<span class="pill">Installed</span>` : "";
+  const extra = r.id.startsWith("write:") || /^(klein8|zimage)$/.test(r.id);
+  return `<div class="item model ${r.why && !r.ready ? "off" : ""}"><div class="grow"><b>${esc(r.name)}</b> ${tag}${r.best ? ` <span class="pill acc">Best for this computer</span>` : ""}<div class="small mut">${esc(r.good)}</div>
+    ${on ? `${j.status === "running" ? bar(j) : ""}<div class="small mut">${esc(j.note || "Waiting")} ${pace(j)}</div>` : j && j.status === "failed" && !r.ready ? `<div class="small err pre">${esc(j.error)}</div>` : r.why && !r.ready ? `<div class="small warnt">${esc(r.why)}</div>` : r.slow ? `<div class="small warnt">${esc(r.slow)}</div>` : ""}</div>
+    <span class="mut small pace">${!r.ready && r.gb ? `${r.gb} GB` : ""}</span>
+    ${on ? `<button class="sm" data-do="cancel" data-id="${j.id}">Stop</button>` : r.ready ? `${!r.using && r.id !== "kokoro" ? `<button class="sm acc" data-do="modelUse" data-id="${esc(r.id)}">Use this</button>` : ""}${extra ? `<button class="sm ghost" data-do="modelRemove" data-id="${esc(r.id)}">Remove</button>` : ""}`
+      : r.why ? "" : `<button class="sm acc" data-do="modelGet" data-id="${esc(r.id)}">Install</button>`}${!r.ready && !on ? `<button class="sm ghost" data-do="modelHand" data-id="${esc(r.id)}">By hand</button>` : ""}</div>`;
+}
+function modelsPage() {
+  const v = S.models;
+  if (!v) { load.models().catch(e => toast(e.message, 1)); return `<div class="head"><h1>Models</h1></div><p class="mut">Checking this computer…</p>`; }
+  const missing = v.models.filter(r => r.best && !r.ready && !r.why);
+  return `<div class="head"><div><h1>Models</h1><p>A model is the AI that does one job. All of these are free. Install one, choose it, or let the computer decide.</p></div><button data-do="modelsAgain">Look again</button></div>
+   <div class="card pickme"><div class="grow"><h2>Let the computer choose</h2><p class="mut">${missing.length ? `It picked ${esc(missing.map(r => r.name).join(", "))} for your graphics card.` : "Everything that suits your graphics card best is installed."}</p></div>${missing.length ? `<button class="acc big" data-do="modelsBest">Install the best for me</button>` : ""}</div>
+   ${Object.entries(v.jobs).map(([k, t]) => `<div class="card"><div class="row"><h2 class="grow" style="margin:0">${t}</h2>${k in v.auto ? (v.auto[k] ? `<span class="small okt">The computer chooses</span>` : `<button class="sm" data-do="modelUse" data-id="auto:${k}">Let the computer choose</button>`) : ""}</div>${k === "write" && v.director !== "ollama" ? `<p class="small mut">You chose ${esc(v.director)} in Settings as the writer. Use a model below to write on this computer instead.</p>` : ""}${v.models.filter(r => r.job === k).map(modelRow).join("")}</div>`).join("")}
+   <div class="card"><h2>What do I need?</h2><p class="mut">One model for each job is enough. The app loads them one after another, so they never have to fit on the card together. No room or slow internet? Choose Gemini by hand and Moving pictures: then only the writer and the voices are needed, or let a chatbot write too, and only the voices.</p></div>`;
+}
+
 const LESSONS = [
-  ["Install the engines", "Open Setup and press Install. The app looks at your graphics card and ticks what suits it. You can close the app during a download; it carries on next time.", "setup", "Open Setup"],
+  ["Install the models", "Open Models and press Install the best for me. The app looks at your graphics card and picks what suits it. You can also choose each one yourself. You can close the app during a download; it carries on next time.", "models", "Open Models"],
   ["Get a story", "Write one paragraph: who is in it, what goes wrong and how it ends. No idea? In Stories, type a title or a rough idea and the AI writes it, or pick a ready one.", "find", "Open Stories"],
-  ["Choose how it looks", "In New movie, pick the style, length and shape. For your first film choose 30 seconds and Draft, so you see a result quickly.", "new", "Open New movie"],
+  ["Choose how it looks", "In New, pick the style, length and shape. For your first film choose 30 seconds and Draft, so you see a result quickly.", "new", "Open New"],
   ["Check the script", "The director writes the cast, scenes and shots, then waits for you. Click Edit on a shot to change its words, camera or action. Then press Approve and draw pictures.", "projects", "Open Projects"],
   ["Check the pictures", "Redraw any picture you don't like, or make it in Gemini, which also makes the film faster: copy the prompt in the Gemini pictures tab, copy the picture there, come back and press Ctrl+V.", "projects", "Open Projects"],
   ["Make the clips", "This is the long part. The movie page shows how far the whole film is and when it will be ready. Set Time for making clips if you're in a hurry.", "queue", "Open Queue"],
   ["Watch and share", "Open the Film tab to watch it, add music or make it again. Show the file opens the folder with your MP4.", "projects", "Open Projects"],
+  ["Make a presentation", "In New, choose Presentation. Type a topic or open your notes, pick a length and press Make the presentation. The AI writes the slides and the voice explains them while words, charts and pictures move in. Take it as a video or a PowerPoint file.", "new", "Open New"],
   ["See how it all connects", "The Workflow page shows every step as a box: who does it, whether it works and how far your movie is. If something is missing, press Connect everything.", "workflow", "Open Workflow"],
   ["Use your phone", "Turn on phone access, scan the code, and follow your film from the sofa. The computer does the work.", "phone", "Open Phone"]];
+const QUICK = [["Install", "Open Models, press Install the best for me, and wait until it's done.", "models"], ["Write", "Open New, choose Movie or Presentation, and type a paragraph.", "new"], ["Check", "Read the script, change what you like, press Approve. Do the same with the pictures.", "projects"], ["Watch", "Open your project and its Film or Video tab. Your finished video is there.", "projects"]];
 const ASKED = [
+  ["Do I have to pay for anything?", "No. The app and all its models are free and run on your computer, without an account. Gemini's website is free too: the app writes the prompts, you paste them there and bring the pictures back. Only a Gemini or Claude API key, which you never need, can cost money."],
+  ["The pictures don't look good. What can I do?", "Four things help. Open Versions on a picture and draw three more, then take the best. Install FLUX.2 Klein, finer, or for presentations Z-Image Turbo, in Models. Choose Balanced or High instead of Draft. Or make that one picture in Gemini and paste it in. Pictures with one or two people, close by, come out better than crowds."],
+  ["Which model should I choose?", "Leave it on The computer chooses. For faces that stay the same through a movie, FLUX.2 Klein is best. For lifelike single pictures in a presentation, Z-Image Turbo. For people who really speak, LTX-2.5, FastH3 or MiniMax H3, which need 8 GB."],
+  ["My internet is slow. Can I bring the models on a USB stick?", "Yes. In Models, press By hand next to a model. It shows which files, where to get them and which folder they go into. Download them anywhere, copy them there, and press Look again."],
+  ["My disk is full. Where do the models go?", "To the disk with the most room, which the app chooses the first time. You can choose another in Setup before you install. A USB disk works, but must stay plugged in and loads more slowly."],
   ["How do I update the app?", "Press Check for updates at the bottom left, or in Settings. If there is a new version, press Update: it is fetched from GitHub, checked and installed, and the app opens again. Your movies, settings and engines stay."],
   ["My phone can't connect. What now?", "Both must be on the same Wi-Fi, and the app must be open on the computer. On Windows, open Phone and press Let phones through, then choose Yes. A VPN on the computer or phone can also block it, so switch it off for a moment. Guest Wi-Fi often keeps devices apart."],
   ["Can I use a ComfyUI workflow from the internet?", "Yes. Open it in ComfyUI and make sure it runs there. Then choose Workflow, Export (API), and bring the file to the Workflow page here. The app connects the prompt, picture, size and seed by itself."],
-  ["Can I turn a document into a film or into speech?", "Yes. Press Open a document in New movie, Stories or Voices and choose a Word or text file."],
+  ["Can I turn a document into a film or into speech?", "Yes. Press Open a document in New, Stories or Voices and choose a Word or text file."],
   ["How do I change the order of the work?", "Open Queue. Do this next moves a job to the front, Pause waits after the current job, and Try again repeats one that failed."],
   ["Which graphics cards work?", "Most cards with 8 GB from NVIDIA, AMD and Intel. RTX 30-series and newer run everything. AMD RX 5700 and older cards use the Vulkan engine, which makes clips without speech. Setup has the full list and a button that tests your card."],
   ["Which small server card should I buy?", "Low-profile cards that fit: T4 (16 GB), A2 (16 GB) and L4 (24 GB) for servers, or RTX A2000 (12 GB) and RTX 4000 SFF Ada (20 GB), which have their own fan. L4 and RTX 4000 SFF Ada are the fast ones. P4 (8 GB) works on paper but is the slowest. Server cards need a fan blowing through them, have no screen output, and need Above 4G Decoding turned on in the BIOS."],
@@ -332,11 +399,14 @@ const ASKED = [
   ["Why is it slow even though the card isn't full?", "The models are bigger than 8 GB, so parts of them wait in the computer's memory and move over when needed. 32 GB of memory and an SSD help most."],
   ["Can I sell my films?", "Read the licence of the engine you used first. MiniMax H3 limits use in some countries. LTX-2.5 is free unless your company earns $10 million a year or more."]];
 function learnPage() {
-  return `<div class="head"><div><h1>Learn</h1><p>From a paragraph to a finished film, step by step.</p></div><button class="acc" data-do="tour">Show me around</button></div>
-   <ol class="lessons">${LESSONS.map(([t, d, to, b], i) => `<li class="card"><span class="num">${i + 1}</span><div class="grow"><h2>${t}</h2><p>${d}</p></div><button data-go="${to}">${b}</button></li>`).join("")}</ol>
+  const full = S.guide === "full";
+  return `<div class="head"><div><h1>Learn</h1><p>From a paragraph to a finished film or presentation.</p></div><div class="row"><div class="switch" role="group" aria-label="How much to read"><button data-do="guide" data-id="short" class="${full ? "" : "on"}" aria-pressed="${!full}">Short</button><button data-do="guide" data-id="full" class="${full ? "on" : ""}" aria-pressed="${full}">Everything</button></div><button class="acc" data-do="tour">Show me around</button></div></div>
+   <div class="two learn"><div><video class="film" controls preload="none" playsinline poster="/samples/guide/${full ? "full" : "short"}.webp" src="/samples/guide/${full ? "full" : "short"}.mp4"></video><p class="mut small">This video was made with the presentation maker in this app.</p></div>
+   <div class="card">${QUICK.map(([t, d, to], i) => `<div class="item"><span class="num">${i + 1}</span><div class="grow"><b>${t}</b><div class="small mut">${d}</div></div><button class="sm" data-go="${to}">Open</button></div>`).join("")}</div></div>
+   ${full ? "" : `<div class="row" style="margin-bottom:16px"><button data-do="guide" data-id="full">Show every step</button></div>`}<ol class="lessons" ${full ? "" : "hidden"}>${LESSONS.map(([t, d, to, b], i) => `<li class="card"><span class="num">${i + 1}</span><div class="grow"><h2>${t}</h2><p>${d}</p></div><button data-go="${to}">${b}</button></li>`).join("")}</ol>
    <div class="card"><div class="row"><h2 class="grow" style="margin:0">Common questions</h2><input id="helpFind" type="search" style="width:min(280px,100%)" aria-label="Search the questions" placeholder="Search the questions"></div>${ASKED.map(([q, a]) => `<details data-help><summary>${q}</summary><p class="mut">${a}</p></details>`).join("")}</div>`;
 }
-const TOUR = [["dash", "Start here", "Type a story and press Continue. Your recent movies are below it."], ["find", "No story yet?", "Type a title or a rough idea and the AI writes the story, or pick a ready one."], ["new", "Choose the look", "Style, length, shape, voices and how much time the clips may take."], ["projects", "Your movies", "Each movie has its script, cast, shots, Gemini pictures and finished film."], ["queue", "What's happening", "Everything the app is making or downloading, with its progress."], ["setup", "Install the engines", "Do this first. One button installs everything your card can use."], ["learn", "Come back any time", "The full steps and common questions are here."]];
+const TOUR = [["dash", "Start here", "Type a story and press Continue. Your recent movies are below it."], ["find", "No story yet?", "Type a title or a rough idea and the AI writes the story, or pick a ready one."], ["new", "Movie or presentation", "Style, length, shape, voices and how much time the clips may take."], ["projects", "Your movies", "Each movie has its script, cast, shots, Gemini pictures and finished film."], ["queue", "What's happening", "Everything the app is making or downloading, with its progress."], ["models", "Install the models", "Do this first. The computer picks the best ones for your card, or you choose."], ["learn", "Come back any time", "The full steps and common questions are here."]];
 let tourAt = -1;
 function tour(i) {
   $("#tour")?.remove(); $$("#nav .lit").forEach(b => b.classList.remove("lit")); tourAt = i;
@@ -398,6 +468,54 @@ const actions = {
   async cancel(b) { await api("cancel", {job: b.dataset.id}); },
   async stop() { await api("autopilot", {id: S.pid, on: false}); toast("Stopped"); },
   async autopilot() { await api("autopilot", {id: S.pid}); },
+  kind(b) { if ($("#newForm")) keepDraft(); else if ($("#quick")) S.draft.story = $("#quick").value; const deck = b.dataset.id === "slides"; if (deck !== isDeck(S.draft.options)) S.draft.options = {...S.draft.options, kind: b.dataset.id, style: deck ? "slidephoto" : S.choices.options.style, minutes: deck ? 3 : S.choices.options.minutes, subtitles: !deck, drawn_by: "auto"}; draw(true); },
+  theme(b) { const e = $("#o-theme"); e.value = b.dataset.id; e.dispatchEvent(new Event("change", {bubbles: true})); },
+  guide(b) { S.guide = b.dataset.id; draw(true); },
+  async modelsAgain() { S.models = await api("models", {fresh: true}); await load.engines(); draw(true); toast("Checked"); },
+  async modelsBest() {
+    const rows = S.models.models.filter(r => r.best && !r.ready && !r.why), ask = rows.filter(r => r.license || r.key), parts = new Set();
+    for (const r of rows) if (!ask.includes(r)) { const k = r.id.startsWith("write:") || /^(klein8|zimage)$/.test(r.id) ? r.id : r.part; if (!parts.has(k)) { parts.add(k); await api("model_get", {model: r.id}); } }
+    if (ask.length) return actions.toSetup(ask);
+    toast("Installing. You can keep working"); await poll(); await load.models();
+  },
+  toSetup(rows) { S.parts = null; go("setup"); S.partsAfter = rows.map(r => r.part); toast(rows.some(r => r.license) ? "Read and accept the licence here, then press Install" : "Add your free key here, then press Install"); },
+  async modelGet(b) { const r = S.models.models.find(x => x.id === b.dataset.id); if (r.license || r.key) return actions.toSetup([r]); await api("model_get", {model: r.id}); toast("Installing. You can keep working"); await poll(); await load.models(); },
+  async modelUse(b) { S.models = await api("model_use", {model: b.dataset.id}); await load.settings(); draw(true); toast(b.dataset.id.startsWith("auto:") ? "The computer chooses" : "Chosen"); },
+  modelRemove(b) { const r = S.models.models.find(x => x.id === b.dataset.id); actions._yes = async () => { await api("model_remove", {model: r.id}); await load.models(); };
+    show(`<h2>Remove ${esc(r.name)}?</h2><p>This frees disk space. You can install it again later. Your projects stay.</p><div class="row end" style="margin-top:16px"><button data-do="close">Keep it</button><button class="del" data-do="yes">Remove</button></div>`); },
+  async modelHand(b) {
+    const r = S.models.models.find(x => x.id === b.dataset.id), h = await api("model_hand", {model: r.id});
+    show(`<h2>Install ${esc(r.name)} by hand</h2><ol>${h.steps.map(t => `<li>${esc(t)}</li>`).join("")}</ol>${h.folder ? `<label class="f">Folder</label><div class="prompt sel">${esc(h.folder)}</div>` : ""}
+     ${h.files.length ? `<label class="f">Files</label>${h.files.map(f => `<div class="item"><div class="grow"><a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.name)}</a>${f.to && f.to !== "." ? `<div class="small mut">into ${esc(f.to)}</div>` : ""}</div></div>`).join("")}` : ""}
+     <div class="row end" style="margin-top:16px">${h.folder && !REMOTE ? `<button data-do="modelFolder" data-id="${esc(r.id)}">Open the folder</button>` : ""}<span class="grow"></span><button class="acc" data-do="handDone">Look again</button></div>`);
+  },
+  async modelFolder(b) { await api("model_folder", {model: b.dataset.id}); },
+  async handDone() { close(); await actions.modelsAgain(); },
+  async powerpoint() { toast("Making the PowerPoint file…"); const r = await api("powerpoint", {id: S.pid}); if (REMOTE) { const a = document.createElement("a"); a.href = media(r.file); a.download = r.file.split("/").pop(); a.click(); } else await api("open", {id: S.pid, file: r.file}); toast("PowerPoint file saved"); },
+  async versions(b) {
+    const id = b.dataset.id, x = shotOf(id), r = (await api("versions", {id: S.pid, target: id})).versions, busy = S.view.jobs.some(j => live(j) && j.target === id);
+    show(`<div class="row"><h2 class="grow">Versions of this picture</h2><button data-do="close">Close</button></div><p class="mut">Take the one you like best. Nothing is thrown away.</p>
+     <div class="vers">${r.map(f => `<button data-do="takeVersion" data-id="${id}" data-file="${esc(f)}" class="${f === x.image ? "on" : ""}" aria-label="${f === x.image ? "In use" : "Use this picture"}"><img src="${media(f)}" alt=""><span>${f === x.image ? "In use" : "Use this"}</span></button>`).join("")}</div>
+     <div class="row" style="margin-top:14px">${busy ? `<span class="mut">New versions are being drawn. Open this window again in a moment.</span>` : `<button class="acc" data-do="moreVersions" data-id="${id}">Draw 3 more</button><button data-do="own" data-id="${id}">Use my own picture</button>`}</div>`);
+  },
+  async takeVersion(b) { await api("versions", {id: S.pid, target: b.dataset.id, use: b.dataset.file}); S.prompts = null; close(); toast("Picture changed"); },
+  async moreVersions(b) { await api("make", {id: S.pid, what: "more", targets: [b.dataset.id]}); close(); toast("Drawing 3 more. The picture in use stays"); },
+  editSlide(b) {
+    const x = shotOf(b.dataset.id), d = x.slide, deck = proj(); editing = x.id;
+    show(`<h2>Slide</h2><div class="cols">${choose("layout", "Kind of slide", Object.entries(S.choices.layouts), d.layout)}<div>${field("number", "Big number (for that kind)", d.number)}</div></div>${field("heading", "Heading", d.heading)}
+     ${field("points", "Points, one on each line", d.points.join("\n"), 1)}${field("bars", "Chart, one on each line: name = number", d.bars.map(b => `${b.label} = ${b.value}`).join("\n"), 1)}
+     ${field("narration", "What the voice says", x.narration, 1)}${field("picture", "What the picture shows", x.picture, 1)}
+     ${deck.options.moving ? `<label class="c"><input type="checkbox" data-e="animate" ${x.animate ? "checked" : ""}><span>Make an AI clip of this picture</span></label>` : ""}
+     <details><summary>Write the picture prompt myself</summary>${field("image_prompt", "Picture prompt (empty = written for you)", x.image_prompt, 1)}</details>
+     ${foot("saveSlide", `<button data-do="shotOp" data-op="up">Earlier</button><button data-do="shotOp" data-op="down">Later</button><button data-do="shotOp" data-op="add">Add after</button><button class="del" data-do="shotOp" data-op="delete">Delete slide</button>`)}`);
+  },
+  async saveSlide() {
+    const {layout, number, heading, points, bars, ...rest} = values(), rows = t => t.split("\n").map(x => x.trim()).filter(Boolean);
+    const chart = rows(bars).map(t => { const m = t.match(/^(.*?)[\s=:]+(-?[\d.,]+)\s*%?$/); return m && {label: m[1], value: +m[2].replace(/,/g, "")}; }).filter(Boolean);
+    if (layout === "chart" && chart.length < 2) throw new Error("A chart needs at least two lines such as: Food = 45");
+    if (layout === "number" && !number.trim()) throw new Error("Type the big number, or choose another kind of slide.");
+    await api("edit", {id: S.pid, kind: "shot", target: editing, values: {...rest, slide: {layout, number, heading, points: rows(points), bars: chart}}}); close();
+  },
   async approve(b) { await api("approve", {id: S.pid, what: b.dataset.what}); },
   async share(b) { S.share = (await api("share", {on: b.dataset.id !== "off", fresh: b.dataset.id === "new"})).share; draw(true); if (b.dataset.id !== "off") main.scrollTop = 0; },
   async folder() { await api("open", {id: S.pid}); },
@@ -690,7 +808,7 @@ function draw(force) {
   wires();
   if (focus && !fresh) $(focus, main)?.focus({preventScroll: true});
 }
-function go(page) { if (S.page === "new") keepDraft(); S.page = page; S.shown = ""; if (page === "setup") load.setup(); if (page === "find") (S.find.site === "ideas" ? load.ideas() : load.shelf()).catch(() => 0); if (page === "settings") { load.settings(); load.update().catch(() => 0); } if (page === "phone" || page === "settings") load.phone().catch(() => 0); if (page === "workflow") { if (S.flow) S.flow.checked = null; S.flowPid ||= (S.state.projects.find(p => p.stage !== "done") || {}).id || ""; load.workflow().catch(e => toast(e.message, 1)); } location.hash = page; draw(true); poll(); }
+function go(page) { if (S.page === "new") keepDraft(); S.page = page; S.shown = ""; if (page === "setup") load.setup(); if (page === "models") load.models().catch(e => toast(e.message, 1)); if (page === "find") (S.find.site === "ideas" ? load.ideas() : load.shelf()).catch(() => 0); if (page === "settings") { load.settings(); load.update().catch(() => 0); } if (page === "phone" || page === "settings") load.phone().catch(() => 0); if (page === "workflow") { if (S.flow) S.flow.checked = null; S.flowPid ||= (S.state.projects.find(p => p.stage !== "done") || {}).id || ""; load.workflow().catch(e => toast(e.message, 1)); } location.hash = page; draw(true); poll(); }
 function open(id, tab = "scenes") { S.pid = id; S.view = null; S.prompts = null; S.sel = ""; S.tab = tab; S.page = "project"; S.shown = ""; location.hash = "project/" + id; draw(true); poll(); }
 const load = {
   async workflow() { const old = S.flow && S.flow.checked, id = S.flowPid; const r = await api("workflow", {id}).catch(e => { if (id) { S.flowPid = ""; return api("workflow"); } throw e; }); S.flow = {...r, checked: old || null}; if (S.page === "workflow") draw(); },
@@ -700,7 +818,8 @@ const load = {
   async samples() { S.samples = (await api("samples")).samples; if (S.page === "find" || S.page === "dash") draw(true); },
   async ideas() { const r = await api("ideas"); if (S.find.site === "ideas") { S.find.rows = r.ideas; if (!S.find.words) S.find.words = r.words; } if (S.page === "find") draw(true); },
   async shelf() { const r = await api("stories"); S.shelf = r.stories; S.shelfJob = r.job; if (S.page === "find") draw(true); },
-  async setup() { S.setup = await api("setup"); if (S.page === "setup") draw(true); },
+  async models() { S.models = await api("models"); if (S.page === "models") draw(true); },
+  async setup() { S.setup = await api("setup"); if (S.partsAfter && S.setup) { S.parts = Object.fromEntries(S.setup.setup.components.map(c => [c.id, S.partsAfter.includes(c.id)])); S.partsAfter = null; } if (S.page === "setup") draw(true); },
   async engines() { S.engines = await api("engines", {fresh: true}); draw(); },
   async settings() { S.settings = (await api("settings")).settings; if (S.page === "settings") draw(true); }
 };
@@ -725,6 +844,7 @@ async function poll() {
     if (w && S.find.awaiting && !live(w)) { S.find.awaiting = false; await load.shelf(); if (w.status === "done" && S.page === "find" && !dlg.open) storyWindow(S.shelf[0]); else if (w.status === "done") toast("Your story is ready in Stories"); }
     const ct = S.state.jobs.filter(j => j.kind === "test").pop();
     if (S.page === "setup" && ct && S.tested !== ct.id + ct.status) { S.tested = ct.id + ct.status; await load.setup(); }
+    if (S.page === "models" && (wasInstalling !== inst || inst && ticks % 6 === 0)) await load.models();
     if (S.page === "setup" && wasInstalling !== inst) { S.parts = null; load.setup(); }
     else if (S.page === "setup" && inst && ticks % 6 === 0) await load.setup();
     wasInstalling = inst;
@@ -762,8 +882,8 @@ document.addEventListener("change", async e => {
   if (t.id === "cardAs") { try { S.settings = (await api("settings", {values: {card_as: t.value}})).settings; t.blur(); S.parts = null; await load.setup(); } catch (x) { toast(x.message, 1); } }
   if (t.dataset.w) S.write[t.dataset.w] = t.value;
   if (t.id === "drive") { try { S.setup = await api("setup", {drive: t.value}); } catch (x) { toast(x.message, 1); } t.blur(); S.html = ""; draw(true); }
-  if (S.page === "new" && ["style", "aspect"].includes(t.dataset.opt)) { keepDraft(); const id = t.id; draw(true); $("#" + id).focus(); }
-  if (S.page === "project" && S.tab === "options" && ["style", "aspect"].includes(t.dataset.opt)) { S.view.project.options = {...proj().options, ...readOptions(main)}; draw(true); $("#" + t.id).focus(); }
+  if (S.page === "new" && ["style", "aspect", "theme", "moving"].includes(t.dataset.opt)) { keepDraft(); const id = t.id; draw(true); $("#" + id).focus(); }
+  if (S.page === "project" && S.tab === "options" && ["style", "aspect", "theme", "moving"].includes(t.dataset.opt)) { S.view.project.options = {...proj().options, ...readOptions(main)}; draw(true); $("#" + t.id).focus(); }
 });
 document.addEventListener("input", e => { if (e.target.dataset.w) S.write[e.target.dataset.w] = e.target.value; });
 document.addEventListener("submit", e => { e.preventDefault(); if (e.target.id === "findForm") actions.search().catch(x => toast(x.message, 1)); });

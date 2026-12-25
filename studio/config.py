@@ -64,6 +64,7 @@ DEFAULTS = {
     "fv_images_ok": True,
     "comfy_url": "http://127.0.0.1:8188",
     "comfy_dir": "",
+    "vulkan_image_model": "auto",           # auto | klein | klein8 | zimage
     "comfy_image_model": "klein",           # klein | zimage | custom
     "comfy_video_model": "h3",              # h3 | custom
     "comfy_image_workflow": "",

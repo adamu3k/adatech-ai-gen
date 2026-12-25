@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent
 BIN, OUT = ROOT / "bin", ROOT / "release"
 FFMPEG = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip"
 
-MUST_HAVE = ("bin/ffmpeg.exe", "bin/ffprobe.exe", "tools/7zr.exe", "web/index.html", "web/app.js", "web/app.css", "web/stories.json", "web/login.html", "web/samples", "segno")
+MUST_HAVE = ("bin/ffmpeg.exe", "bin/ffprobe.exe", "tools/7zr.exe", "web/index.html", "web/app.js", "web/app.css", "web/stories.json", "web/login.html", "web/samples", "web/samples/guide/short.mp4", "web/deck.zip", "segno")
 
 
 def get_ffmpeg():
@@ -55,7 +55,7 @@ def sources():
     """(name, bytes) of what Mac and Linux run. They bring no Python of their own; start.sh fetches it once."""
     for f in [ROOT / n for n in ("app.py", "requirements.txt", "LICENSE", "THIRD_PARTY.md", "README.md")] + sorted((ROOT / "studio").rglob("*.py")) + sorted(f for f in (ROOT / "web").rglob("*") if f.is_file()):
         b = f.read_bytes()
-        yield f.relative_to(ROOT).as_posix(), b if f.suffix in (".png", ".webp", ".mp4", ".wav") else b.replace(b"\r\n", b"\n")
+        yield f.relative_to(ROOT).as_posix(), b if f.suffix in (".png", ".webp", ".mp4", ".wav", ".zip") else b.replace(b"\r\n", b"\n")
     yield "start.sh", (ROOT / "packaging/unix/start.sh").read_bytes().replace(b"\r\n", b"\n")
 
 

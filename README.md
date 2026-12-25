@@ -1,6 +1,6 @@
 # Adatech AI Gen
 
-Write one paragraph. The app writes the script, draws the pictures, turns them into clips with speech and sound, and puts the film together. It runs on your own computer: Windows, Linux, a Mac with an M chip, or a server. Your phone can use it too. It works with NVIDIA, AMD and Intel graphics cards, best with 8 GB or more.
+Write one paragraph. The app writes the script, draws the pictures, turns them into clips with speech and sound, and puts the film together. It runs on your own computer: Windows, Linux, a Mac with an M chip, or a server. Your phone can use it too. It works with NVIDIA, AMD and Intel graphics cards, best with 8 GB or more. It also makes **presentations** that explain themselves. Everything in it is free.
 
 ![The dashboard, with two films made by the app](docs/home.png)
 
@@ -64,6 +64,25 @@ Press **Check for updates** at the bottom left, or in Settings. If there is a ne
 
 ## The engines
 
+### Models
+
+![The Models page](docs/models.png)
+
+**Models** lists every AI the app can use, by job: writing, drawing, clips and voices. Press **Install the best for me** and the computer picks what suits your card, or install and choose each one yourself. **By hand** shows the files, their addresses and the folder, for slow internet or a computer without it.
+
+Two picture models are extra downloads for the Vulkan engine:
+
+| Model | Download | Good at |
+| --- | --- | --- |
+| FLUX.2 Klein, finer (Q8) | 4 GB | The same faces, with less detail lost |
+| Z-Image Turbo | 4 GB | Lifelike single pictures, for presentations |
+
+Both need a card with 6 GB or more. On the 4 GB test card one Z-Image picture took 6 minutes and the finer Klein ran out of memory, so the app doesn't offer them there. Neither has been timed on a bigger card.
+
+If the usual disk is too small, the app takes the one with the most room. Built-in disks come before USB disks. A USB disk must stay plugged in.
+
+### Parts
+
 ![Setup with an AMD RX 5700](docs/setup.png)
 
 | Part | What it does | Download | Disk space |
@@ -120,7 +139,18 @@ A Word or text document can become a story too: press **Open a document**. **Voi
 
 **Queue** can pause, move a job to the front and repeat one that failed.
 
-**Learn** has the steps, common questions and a guided tour.
+**Learn** has a one-minute video, a full video, the steps, common questions and a guided tour. The videos were made with the presentation maker.
+
+## Presentations
+
+![Slides in a presentation](docs/slides.png)
+
+In **New**, choose **Presentation**. Type a topic or open your notes, and pick a length: summary (1 minute), normal (3), long (8) or more. The AI writes the slides, a voice explains them, and words, charts and pictures move in as they are mentioned.
+
+- Pictures can be drawn here, come from Gemini or your own files, or be left out. Words only needs no graphics card.
+- **Bring the pictures to life** turns them into AI clips, which takes much longer.
+- **Save as PowerPoint** makes a `.pptx` with the same slides, which you can edit. The spoken words are in the notes. It was checked with a program that reads PowerPoint files, but not in PowerPoint itself.
+- The AI is told to use only numbers from your notes. Check facts and numbers before you present.
 
 ## How a film is made
 
@@ -135,6 +165,10 @@ Turn off the two checks in **Options** and it goes from paragraph to film withou
 ### Pictures from Gemini
 
 Open **Gemini pictures** in a project. Copy a prompt, paste it into Gemini, copy the picture it makes, come back and press Ctrl+V. You can also drop files or paste a link to a picture. **Add many pictures** matches files named like `S01_SH02` to their shots. The film carries on by itself once every picture is there.
+
+### Better pictures
+
+**Versions** under a picture keeps every one ever made for it. **Draw 3 more** adds others to choose from; the one in use stays until you take another.
 
 ### Another chatbot as the director
 

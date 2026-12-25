@@ -46,6 +46,12 @@ VULKAN = [
     ("FastWan2.2-TI2V-5B-q6_k.gguf", HF + "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF/resolve/3e8fe5537b1200654868aa24ea8d0f4012fb3a1e/FastWan2.2-TI2V-5B-q6_k.gguf", "416a87e30f2328dbefd7666ac90b395ead74f443748ff31c83483ac4ac6121cc"),
     ("umt5-xxl-encoder-Q4_K_M.gguf", HF + "city96/umt5-xxl-encoder-gguf/resolve/b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7/umt5-xxl-encoder-Q4_K_M.gguf", "17cf97a5bbbc60a646d6105b832b6f657ce904a8a1ad970e4b59df0c67584a40"),
     ("taew2_2.safetensors", HF + "Kijai/WanVideo_comfy/resolve/8260d429d19fd7a72304cad059160b95d843913f/taew2_2.safetensors", "885f67667e7d8838340d0c9ce03dd3f2da73bc2b44e3eda6e41ec1d0f725f97e")]
+_Z = HF + "leejet/Z-Image-Turbo-GGUF/resolve/c61c0e422dc8b541b7548cf33a4ef8302b0f8085/"
+# More picture models for the Vulkan engine, one by one: (file, address, SHA-256, GB)
+EXTRA = {
+    "klein8": [("flux-2-klein-4b-Q8_0.gguf", HF + "leejet/FLUX.2-klein-4B-GGUF/resolve/3b1f5a9dc3abb32238b053aeb3d823c30afdacbd/flux-2-klein-4b-Q8_0.gguf", "0bba6951258ec8f92d51114a8fa13e66828297bfff58a738f52729b3ef66fa28", 4.0)],
+    "zimage": [("z_image_turbo-Q4_K.gguf", _Z + "z_image_turbo-Q4_K.gguf", "14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd", 3.6),
+               ("ae.safetensors", HF + "Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/vae/ae.safetensors", "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38", 0.3)]}
 SPEED = {"rate": 0.0, "at": 0.0}        # how fast this connection has been lately, in bytes a second
 PACKS = {"ltx": ("LTX-2.5: fast video with speech and sound", 39.7, LTX),
          "fasth3": ("FastH3 Trim: a lighter MiniMax H3", 38.0, FASTH3),

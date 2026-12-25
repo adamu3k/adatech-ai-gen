@@ -5,6 +5,7 @@ Included in the installer:
 - [FFmpeg](https://ffmpeg.org), GPL build by [BtbN](https://github.com/BtbN/FFmpeg-Builds). Run as a separate program.
 - [7zr](https://www.7-zip.org), GNU LGPL and public domain. Run as a separate program.
 - [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) (MIT), [ONNX Runtime](https://onnxruntime.ai) (MIT), [eSpeak NG](https://github.com/espeak-ng/espeak-ng) (GPL-3.0), [phonemizer](https://github.com/bootphon/phonemizer) (GPL-3.0), [pywebview](https://pywebview.flowrl.com) (BSD), [NumPy](https://numpy.org) (BSD), [segno](https://github.com/heuer/segno) (BSD), Python (PSF).
+- `web/deck.zip`, the empty base of the PowerPoint files, is made from the default template of [python-pptx](https://github.com/scanny/python-pptx) (MIT, © 2013 Steve Canny).
 
 The source code in this repository is MIT. Because the installer includes GPL-3.0 parts, the packaged app as a whole is distributed under GPL-3.0.
 
@@ -14,7 +15,7 @@ The example films and story pictures in `web/samples` were made with this app (F
 
 Downloaded from their own publishers when you install the engines, under their own terms:
 
-- [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), MIT, the Vulkan and Mac engine. Its models: FLUX.2 Klein 4B, Qwen3-4B, FastWan 2.2 5B, UMT5-XXL and TAEHV, Apache-2.0 or MIT. The FLUX.2 picture decoder comes from Comfy-Org's copy of FLUX.2; see its model page.
+- [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), MIT, the Vulkan and Mac engine. Its models: FLUX.2 Klein 4B, Qwen3-4B, FastWan 2.2 5B, UMT5-XXL and TAEHV, Apache-2.0 or MIT, and [Z-Image Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo), Apache-2.0. The FLUX.2 picture decoder comes from Comfy-Org's copy of FLUX.2; see its model page.
 
 - [FreeVideo](https://github.com/FlashML-org/FreeVideo) by FlashML, Apache-2.0, release 0.7.6, unchanged. Adatech AI Gen starts it in the background and talks to its local API. It isn't made or endorsed by FlashML.
 - MiniMax H3 weights, [community licence](https://huggingface.co/OpenVDN/vdn-minimax-h3/blob/main/LICENSE). It limits where and how the model may be used. Read it before you publish or sell anything.

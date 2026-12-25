@@ -141,6 +141,11 @@ def pull(model, ctx):
         raise Unreachable(f"The director's download stopped ({e}). Try again to continue.") from None
 
 
+def drop(model):
+    """Remove one model from Ollama."""
+    http(settings()["ollama_url"].rstrip("/") + "/api/delete", {"model": model}, method="DELETE", timeout=60)
+
+
 def release():
     """Give the graphics card back before pictures and video start."""
     try:

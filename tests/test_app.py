@@ -10,7 +10,7 @@ from unittest import mock
 DATA = tempfile.mkdtemp(prefix="aims-test-")
 os.environ["ADATECH_DATA"] = DATA
 
-from studio import config, director, finder, hardware, models, llm, media, server, services, store, update, voice, workflow      # noqa: E402
+from studio import config, director, finder, hardware, models, llm, media, server, services, slides, store, update, voice, workflow      # noqa: E402
 from studio.engines import comfy, freevideo, vulkan                                  # noqa: E402
 from tests import fake                                                               # noqa: E402
 
@@ -331,7 +331,7 @@ class App(unittest.TestCase):
             out.write_bytes(fake.clip(w, h, seconds))
         try:
             hardware.report, services.vulkan_installed = lambda: hw, lambda: True
-            vulkan.image, vulkan.video = lambda ctx, prompt, refs, w, h, seed, out: out.write_bytes(fake.PNG), clip
+            vulkan.image, vulkan.video = lambda ctx, prompt, refs, w, h, seed, out, faces=True: out.write_bytes(fake.PNG), clip
             config.save_settings({"image_engine": "auto", "video_engine": "auto", "freevideo_url": "http://127.0.0.1:9"})
             pid = self.api("create", story=STORY, options={"minutes": 0.25, "quality": "draft", "approve_script": False, "approve_images": False, "pictures": "few", "export": "720p"})["id"]
             self.api("autopilot", id=pid)
@@ -352,6 +352,179 @@ class App(unittest.TestCase):
         finally:
             hardware.report, services.vulkan_installed, (vulkan.image, vulkan.video) = report, ready, real
             config.save_settings({"freevideo_url": self.url})
+
+    def test_presentation_from_notes_to_video_and_powerpoint(self):
+        """A topic becomes slides, pictures, a narrated video and a PowerPoint file that opens."""
+        import re
+        import xml.dom.minidom
+        import zipfile
+        pid = self.api("create", story="How to save money.", options={"kind": "slides", "minutes": 1, "style": "slidephoto", "theme": "gold", "presenter": "A & B", "export": "720p", "approve_images": False}, autopilot=True)["id"]
+        p = self.wait(pid, ["review_script"])
+        rows = [s for _, s in store.shots(p)]
+        self.assertEqual([s["slide"]["layout"] for s in rows], ["cover", "points", "chart", "points", "end"])
+        self.assertEqual(rows[1]["slide"]["points"], ["Start small", "Keep going"])
+        self.assertEqual([b["value"] for b in rows[2]["slide"]["bars"]], [45, 30])
+        self.assertFalse(p["options"]["subtitles"] or p["characters"] or any(s["animate"] for s in rows))
+        self.api("edit", id=pid, kind="shot", target=rows[1]["id"], values={"slide": {"heading": "Save <first> & \"now\""}, "narration": "Start small. Keep going."})
+        self.api("shot_op", id=pid, op="add", target=rows[1]["id"])
+        self.api("approve", id=pid, what="script")
+        p = self.wait(pid, ["done"])
+        rows = [s for _, s in store.shots(p)]
+        self.assertTrue(len(rows) == 6 and all(s["image"] for s in rows))
+        self.assertEqual(p["films"][0]["shots"], 6)
+        film = media.probe(store.media(pid, p["films"][0]["file"]))
+        self.assertEqual((film["width"], film["height"]), (1280, 720))
+        self.assertGreater(film["seconds"], 20)
+        f = store.media(pid, self.api("powerpoint", id=pid)["file"])
+        with zipfile.ZipFile(f) as z:
+            names = z.namelist()
+            self.assertEqual(len([n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]), 6)
+            self.assertEqual(len([n for n in names if n.startswith("ppt/media/")]), 6)
+            for n in names:
+                if n.endswith((".xml", ".rels")):
+                    xml.dom.minidom.parseString(z.read(n))
+            self.assertIn("Save &lt;first&gt; &amp;", z.read("ppt/slides/slide2.xml").decode())
+            self.assertIn("Start small. Keep going.", z.read("ppt/notesSlides/notesSlide2.xml").decode())
+            self.assertIn("A &amp; B", z.read("ppt/slides/slide1.xml").decode())
+
+    def test_presentation_with_words_only(self):
+        """No pictures and no card needed; also from a chatbot's answer, tall, with subtitles."""
+        pid = self.api("create", story="How to save money.", options={"kind": "slides", "minutes": 1, "drawn_by": "none", "aspect": "9:16", "export": "720p", "approve_script": False, "subtitles": True})["id"]
+        self.assertIn("JSON Schema", self.api("handoff", id=pid)["text"])
+        self.api("import_script", id=pid, text=json.dumps({**fake.PLAN, "sections": [{**fake.PLAN["sections"][0], "slides": fake.SLIDES["slides"][:3]}]}))
+        self.api("autopilot", id=pid)
+        p = self.wait(pid, ["done"])
+        self.assertFalse(any(s["image"] for _, s in store.shots(p)) or fake.SEEN["jobs"])
+        self.assertTrue(store.media(pid, p["films"][0]["srt"]).read_text(encoding="utf-8").count("-->") >= 3)
+        f = self.api("workflow", id=pid)
+        self.assertTrue(f)
+        self.assertEqual(server.Q.forecast({**p, "stage": "film"})["parts"]["pictures"], 0)
+        self.assertIn("SAVE ON A SMALL INCOME", self.api("screenplay", id=pid)["text"])
+
+    def test_points_appear_when_they_are_said(self):
+        at = slides.reveal(["Buy together", "Avoid loans"], "First of all buy food together with others. " + "Then we go on and on. " * 4 + "Avoid quick loans.", 0, 10)
+        self.assertTrue(at[0] < 3 and at[1] > at[0] + 0.4, at)
+        self.assertEqual([t for *_, t in slides.captions("One two three four. Five six seven eight.", 0, 4)], ["One two three four.", "Five six seven eight."])
+        many = {"title": "T", "subtitle": "", "sections": [{"title": f"S{i}", "summary": f"sum{i}"} for i in range(4)]}
+        self.assertEqual([[s["title"] for s in slides.make_plan(many, n)["scenes"]] for n in (0, 1, 2)], [["S0", "S1", "S2", "S3"], ["T"], ["S0", "S1"]])
+        self.assertIn("sum3", slides.make_plan(many, 2)["scenes"][1]["summary"])
+        for text in ("word " * 60, "Short"):
+            u = slides._fit([(text, 1, 0)], 600, 400, 100)
+            self.assertTrue(40 <= u <= 100)
+
+    def test_picture_versions(self):
+        """Three more to choose from; the picture in use stays until another one is taken."""
+        pid = self.api("create", story=STORY, options={"drawn_by": "auto"})["id"]
+        self.api("import_script", id=pid, text=json.dumps({**fake.BIBLE, "scenes": [{**fake.BIBLE["scenes"][0], "shots": fake.SHOTS["shots"]}]}))
+        sid = store.load(pid)["scenes"][0]["shots"][0]["id"]
+        server.Q.set_picture(pid, sid, fake.PNG)
+        first = store.find_shot(store.load(pid), sid)[1]["image"]
+        self.api("make", id=pid, what="more", targets=[sid])
+        end = time.time() + 40
+        while len(self.api("versions", id=pid, target=sid)["versions"]) < 4 and time.time() < end:
+            time.sleep(0.2)
+        rows = self.api("versions", id=pid, target=sid)["versions"]
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(store.find_shot(store.load(pid), sid)[1]["image"], first)
+        other = next(r for r in rows if r != first)
+        self.api("versions", id=pid, target=sid, use=other)
+        self.assertEqual(store.find_shot(store.load(pid), sid)[1]["image"], other)
+        with self.assertRaises(config.StudioError):
+            self.api("versions", id=pid, target=sid, use="../project.json")
+
+    @mock.patch.object(services, "PLATFORM", "windows")
+    @mock.patch.object(hardware, "PLATFORM", "windows")
+    @mock.patch.object(hardware, "ram_gb", lambda: 32.0)
+    def test_models_page(self):
+        """What suits each card, choosing by hand and back, installing one model, and doing it without internet."""
+        def rows():
+            return {r["id"]: r for r in self.api("models")["models"]}
+        keep = {k: config.settings()[k] for k in ("image_engine", "video_engine", "director", "ollama_model", "vulkan_image_model")}
+        try:
+            config.save_settings({"image_engine": "auto", "video_engine": "auto"})
+            for card, best in ((("RTX 4060", 8, 8.9), {"qwenimage", "h3"}), (("AMD Radeon RX 5700", 8, 0.0, "amd"), {"klein8", "fastwan"}), (("GTX 1650", 4, 7.5), {"klein", "fastwan"}), (("Old card", 2, 0.0), {"hand", "still"})):
+                with mock.patch.object(hardware, "gpus", lambda fresh=False, c=card: [self.card(*c)]):
+                    v = rows()
+                    self.assertEqual({k for k in ("klein", "klein8", "zimage", "qwenimage", "kleincomfy", "hand", "fastwan", "ltx", "fasth3", "h3", "still") if v[k]["best"]}, best, card)
+                    self.assertEqual(sum(r["best"] for r in v.values() if r["job"] == "write"), 1)
+            with mock.patch.object(hardware, "gpus", lambda fresh=False: [self.card("GTX 1650", 4, 7.5)]):
+                self.assertIn("6 GB", rows()["klein8"]["why"])
+                with self.assertRaisesRegex(config.StudioError, "6 GB"):
+                    self.api("model_get", model="klein8")
+            with mock.patch.object(hardware, "gpus", lambda fresh=False: [self.card("AMD Radeon RX 5700", 8, 0.0, "amd")]):
+                got = []
+                with mock.patch.object(services, "install_vulkan", lambda ctx: got.append("engine")), mock.patch.object(models, "fetch", lambda url, target, *a, **k: got.append(target.name)), \
+                        mock.patch.object(services, "choose_disk", lambda gb: got.append(round(gb))), mock.patch.object(services, "_need", lambda *a: None):
+                    self.api("model_get", model="zimage")
+                    end = time.time() + 10
+                    while len(got) < 4 and time.time() < end:
+                        time.sleep(0.1)
+                self.assertEqual(got[1:], ["engine", "z_image_turbo-Q4_K.gguf", "ae.safetensors"])
+            v = self.api("model_use", model="write:qwen4:35b-a3b")
+            self.assertTrue(next(r for r in v["models"] if r["id"] == "write:qwen4:35b-a3b")["using"] and not v["auto"]["write"])
+            self.assertTrue(self.api("model_use", model="auto:write")["auto"]["write"])
+            self.api("model_use", model="still")
+            self.assertEqual(config.settings()["video_engine"], "motion")
+            with self.assertRaisesRegex(config.StudioError, "Install"):
+                self.api("model_use", model="zimage")
+            for mid in rows():
+                self.assertTrue(self.api("model_hand", model=mid)["steps"])
+            self.assertEqual([f["name"] for f in self.api("model_hand", model="zimage")["files"]], ["z_image_turbo-Q4_K.gguf", "ae.safetensors"])
+        finally:
+            config.save_settings(keep)
+
+    def test_finest_picture_model_is_used(self):
+        size = [8]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(vulkan, "model", lambda n: services.Path(d) / n), mock.patch.object(hardware, "gpus", lambda fresh=False: [self.card("RX 5700", size[0], 0.0, "amd")]):
+            self.assertEqual(vulkan.picture_model(), "klein")
+            for n in ("z_image_turbo-Q4_K.gguf", "ae.safetensors"):
+                (services.Path(d) / n).touch()
+            self.assertEqual((vulkan.picture_model(), vulkan.picture_model(faces=False)), ("klein", "zimage"))
+            (services.Path(d) / "flux-2-klein-4b-Q8_0.gguf").touch()
+            self.assertEqual(vulkan.picture_model(), "klein8")
+            size[0] = 4
+            self.assertEqual((vulkan.picture_model(), vulkan.picture_model(faces=False)), ("klein", "klein"))
+
+    def test_picture_gets_smaller_when_the_card_is_full(self):
+        tried = []
+
+        def run(args, out, ctx, steps, tile=None):
+            tried.append((args[args.index("-W") + 1], args[args.index("-H") + 1]))
+            if tried[-1][0] > 832:
+                raise vulkan.NoRoom("full")
+            out.write_bytes(fake.PNG)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(vulkan, "_run", run), mock.patch.object(vulkan, "root", lambda: services.Path(d)), mock.patch.object(hardware, "gpus", lambda fresh=False: [self.card("RX 5700", 8, 0.0, "amd")]):
+            vulkan.image(None, "x", [], *vulkan.picture_size("16:9", "balanced"), 1, services.Path(d) / "a.png")
+            self.assertEqual(tried, [(1024, 576), (1024, 576), (832, 480)])
+            self.assertEqual((vulkan.picture_size("9:16", "balanced"), vulkan.picture_size("16:9", "quality"), vulkan.picture_size("16:9", "draft")), ((576, 1024), (1280, 704), (832, 480)))
+        with mock.patch.object(hardware, "gpus", lambda fresh=False: [self.card("GTX 1650", 4, 7.5)]):
+            self.assertEqual(vulkan.picture_size("16:9", "balanced"), (832, 480))
+
+    def test_the_disk_with_room_is_chosen(self):
+        """Built-in disks come first, a USB disk only when nothing else fits, and nothing moves once engines are there."""
+        moved = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(services, "engines_dir", lambda: services.Path(d)), mock.patch.object(services, "move_to_drive", moved.append), \
+                mock.patch.object(services, "_free_gb", lambda p: 8), mock.patch.object(services, "lost", lambda: ""):
+            usb, inside, small = {"drive": "D:", "free_gb": 700, "usb": True}, {"drive": "E:", "free_gb": 100, "usb": False}, {"drive": "C:", "free_gb": 8, "usb": False}
+            with mock.patch.object(services, "_drives", lambda: [small, usb, inside]):
+                self.assertEqual(services.choose_disk(20), "E:")
+                self.assertEqual(services.choose_disk(200), "D:")
+                self.assertEqual(services.choose_disk(2), "")
+                self.assertEqual(services.choose_disk(2000), "")
+                (services.Path(d) / "Vulkan").mkdir()
+                self.assertEqual(services.choose_disk(20), "")
+            self.assertEqual(moved, ["E:", "D:"])
+        if os.name == "nt":
+            keep = config.settings()["engines_dir"]
+            free = next(c for c in "QRSTUVWXYZ" if not os.path.exists(c + ":/"))
+            try:
+                config.save_settings({"engines_dir": f"{free}:\\Engines"})
+                self.assertEqual(services.lost(), free + ":")
+                self.assertEqual(self.api("setup")["setup"]["lost"], free + ":")
+                with self.assertRaisesRegex(config.StudioError, "Plug it in"):
+                    services.choose_disk(1)
+            finally:
+                config.save_settings({"engines_dir": keep})
 
     def test_workflow_page(self):
         config.save_settings({"director": "ollama"})

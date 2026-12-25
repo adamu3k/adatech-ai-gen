@@ -52,7 +52,7 @@ def steps(p=None):
     if p:
         rows = [x for _, x in store.shots(p)]
         follow = store.followers(p)
-        need = [x for x in rows if x["id"] not in follow or x["image"]]
+        need = [x for x in rows if (x["id"] not in follow and o["drawn_by"] != "none") or x["image"]]
         done = {"story": (1, 1), "director": (sum(bool(x["shots"]) for x in p["scenes"]), max(1, len(p["scenes"]))), "pictures": (sum(bool(x["image"]) for x in need), len(need)),
                 "clips": (sum(bool(x["clip"]) for x in rows if x["animate"]), sum(bool(x["animate"]) for x in rows)), "film": (len(p["films"][:1]), 1)}
         for r in out:

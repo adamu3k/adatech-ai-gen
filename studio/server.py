@@ -15,9 +15,10 @@ import threading
 import time
 import traceback
 import urllib.parse
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, config, director, film, finder, hardware, llm, media, models, services, store, update, voice, workflow
+from . import __version__, catalog, config, director, film, finder, hardware, llm, media, models, services, slides, store, update, voice, workflow
 from .config import WEB, StudioError, http, public_settings, save_settings
 from .engines import comfy, freevideo
 from .jobs import Queue
@@ -57,7 +58,7 @@ def a_state(b):
 
 def a_choices(b):
     return {"styles": {k: v[0] for k, v in director.STYLES.items()}, "voices": {k: v[0] for k, v in voice.VOICES.items()},
-            "framings": director.FRAMINGS, "cameras": director.CAMERAS, "options": store.OPTIONS}
+            "layouts": slides.LAYOUTS, "themes": {k: list(v) for k, v in slides.THEMES.items()}, "framings": director.FRAMINGS, "cameras": director.CAMERAS, "options": store.OPTIONS}
 
 
 def a_project(b):
@@ -126,7 +127,11 @@ def a_edit(b):
                 row["lines"] = [{"speaker": x["speaker"], "text": str(x["text"]).strip()[:600], "emotion": str(x.get("emotion", ""))[:60]}
                                 for x in v["lines"] if x.get("speaker") in ids and str(x.get("text", "")).strip()]
                 row["seconds"] = director.shot_seconds(row["lines"], row["narration"])
-            if isinstance(v.get("seconds"), (int, float)):
+            if row.get("slide"):
+                if isinstance(v.get("slide"), dict):
+                    row["slide"] = slides.clean({**row["slide"], **v["slide"]})
+                row["seconds"] = slides.seconds(row["narration"])
+            elif isinstance(v.get("seconds"), (int, float)):
                 row["seconds"] = min(10.0, max(2.0, float(v["seconds"])))
 
 
@@ -134,7 +139,7 @@ def a_shot_op(b):
     """add (after), delete, up, down"""
     with store.edit(b["id"]) as p:
         if b["op"] == "add" and b.get("scene"):
-            store.find(p["scenes"], b["scene"], "scene")["shots"].append(director.new_shot())
+            store.find(p["scenes"], b["scene"], "scene")["shots"].append(slides.new(p) if slides.is_deck(p) else director.new_shot())
             return
         scene, s = store.find_shot(p, b["target"])
         rows = scene["shots"]
@@ -142,7 +147,7 @@ def a_shot_op(b):
         if b["op"] == "delete":
             rows.pop(i)
         elif b["op"] == "add":
-            rows.insert(i + 1, director.new_shot({"characters": list(s["characters"])}))
+            rows.insert(i + 1, slides.new(p) if slides.is_deck(p) else director.new_shot({"characters": list(s["characters"])}))
         elif b["op"] in ("up", "down"):
             k = i + (1 if b["op"] == "down" else -1)
             if 0 <= k < len(rows):
@@ -155,6 +160,74 @@ def a_make(b):
         p["notice"] = ""
     n = Q.make(pid, b["what"], b.get("targets"), str(b.get("note", ""))[:2000])
     return {"queued": n}
+
+
+def a_versions(b):
+    """Every picture made for one shot, to choose from; use = take that one."""
+    if b.get("use"):
+        Q.use_version(b["id"], b["target"], b["use"])
+    return {"versions": Q.versions(b["id"], b["target"])}
+
+
+def a_powerpoint(b):
+    """The presentation as a PowerPoint file, in the project's film folder."""
+    p = store.load(b["id"])
+    name = f"{config.slug(p['title'] or 'presentation')}.pptx"
+    slides.powerpoint(p, store.ensure_dirs(p["id"]) / "film" / name)
+    return {"file": f"film/{name}"}
+
+
+# ---- the Models page --------------------------------------------------------------------------------------------
+
+def a_models(b):
+    if b.get("fresh"):
+        _status["at"] = 0
+    return catalog.view()
+
+
+def a_model_use(b):
+    catalog.use(b["model"])
+    return catalog.view()
+
+
+def a_model_get(b):
+    """Install one model by name. Models that belong to a part of Setup install that part."""
+    mid, row = b["model"], next((r for r in catalog.view()["models"] if r["id"] == b["model"]), None)
+    if not row:
+        raise StudioError("Unknown model.")
+    if row["why"]:
+        raise StudioError(row["why"])
+    if mid.startswith("write:") or mid in models.EXTRA:
+        if mid in models.EXTRA:
+            services.choose_disk(row["gb"] + 1)
+        Q.add("model", target=mid, title=f"Installing {row['name']}")
+    else:
+        a_install({"parts": [row["part"]], "license": b.get("license")})
+    return {}
+
+
+def a_model_remove(b):
+    if Q.installing(*server_kinds()):
+        raise StudioError("Wait for the installation to finish or stop it first.")
+    catalog.remove(b["model"])
+
+
+def server_kinds():
+    from .jobs import SETUP
+    return SETUP
+
+
+def a_model_hand(b):
+    return catalog.by_hand(b["model"])
+
+
+def a_model_folder(b):
+    """Open the folder the files go into, on the computer itself."""
+    d = catalog.by_hand(b["model"])["folder"]
+    if not d:
+        raise StudioError("This one has no folder of its own.")
+    os.makedirs(d, exist_ok=True)
+    show(d)
 
 
 def a_autopilot(b):
@@ -452,6 +525,7 @@ def a_install(b):
         if b.get("license") is not True:
             raise StudioError("Read the model licence and tick the box to accept it first.")
         save_settings({"h3_license_ok": True})
+    services.choose_disk(sum(rows[k]["disk_gb"] for k in want if not rows[k]["ready"]))
     for k in want:
         if not rows[k]["ready"]:
             Q.add(k)
@@ -555,6 +629,11 @@ def a_open(b):
     f = store.folder(b["id"])
     if b.get("file"):
         f = store.media(b["id"], b["file"])
+    show(f)
+
+
+def show(f):
+    f = Path(f)
     if os.name == "nt":
         subprocess.Popen(["explorer", "/select,", str(f)] if f.is_file() else ["explorer", str(f)])
     else:
@@ -714,7 +793,7 @@ class Remote(Handler):
     """The same app for a phone or another computer. Nothing but the sign-in page is given away without the key."""
     timeout = 60
     OPEN = ("/login.html", "/app.css", "/icon.png", "/icon-512.png", "/app.webmanifest")
-    HERE_ONLY = ("open", "focus", "share", "firewall")                          # these belong to the computer itself
+    HERE_ONLY = ("open", "focus", "share", "firewall", "model_folder")                          # these belong to the computer itself
     KEEP = ("projects_dir", "engines_dir", "comfy_dir", "share", "share_key", "share_port")
 
     def _near(self):

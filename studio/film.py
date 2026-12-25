@@ -4,7 +4,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import director, media, store, voice
+from . import director, media, slides, store, voice
 from .config import Cancelled, StudioError, slug
 
 
@@ -57,14 +57,14 @@ def build(p, ctx, part=0):
     if part and part > len(parts):
         raise StudioError("There is no such part.")
     scenes = parts[part - 1] if part else p["scenes"]
-    todo = [(sc, s) for sc in scenes for s in sc["shots"] if s["image"] or s["clip"]]
+    todo = [(sc, s) for sc in scenes for s in sc["shots"] if s["image"] or s["clip"] or s.get("slide")]
     if not todo:
         raise StudioError("Make some pictures or clips first.")
     music = None
     if o["music"]:
         music = store.media(pid, o["music"])
     skipped = sum(len(sc["shots"]) for sc in scenes) - len(todo)
-    title = p["title"] or "My movie"
+    title, deck = p["title"] or "My movie", slides.is_deck(p)
     with tempfile.TemporaryDirectory(prefix="aims-film-", ignore_cleanup_errors=True) as tmp:
         tmp, files, cues, at, stills = Path(tmp), [], [], 0.0, 0
         if o["title_card"]:
@@ -73,7 +73,7 @@ def build(p, ctx, part=0):
         for i, (scene, s) in enumerate(todo):
             if ctx.cancelled():
                 raise Cancelled()
-            ctx.progress(0.93 * i / len(todo), f"Preparing shot {i + 1} of {len(todo)}")
+            ctx.progress(0.93 * i / len(todo), f"Preparing {'slide' if deck else 'shot'} {i + 1} of {len(todo)}")
             clip, own_sound = None, False
             if s["clip"]:
                 clip = store.media(pid, s["clip"])
@@ -85,11 +85,15 @@ def build(p, ctx, part=0):
                 secs = s["seconds"]
             if spoken:
                 secs = max(secs, spoken[-1][1] + spoken[-1][2] + 0.4)
-            if not clip or s["clip_kind"] == "motion":
+            if s.get("slide"):
+                secs = max(4.0, spoken[-1][1] + spoken[-1][2] + 0.7) if spoken else slides.seconds(s["narration"])
+                clip = slides.render(o, s, store.media(pid, s["image"]) if s["image"] else None, clip if s["clip_kind"] == "ai" else None, tmp / f"slide{i}.mp4", secs, spoken[-1][2] if spoken else 0,
+                                     w, h, i, len(todo), p["logline"], cancelled=ctx.cancelled)
+            elif not clip or s["clip_kind"] == "motion":
                 stills += 1
                 move = director.MOVE.get(s["camera"], "push_in")
                 clip = media.still_clip(store.media(pid, s["image"]) if s["image"] else clip, tmp / f"still{i}.mp4", secs, w, h, move, ctx.cancelled)
-            mine = [(a, a + d, t) for _, a, d, t in spoken]
+            mine = [x for _, a, d, t in spoken for x in slides.captions(t, a, d)] if deck else [(a, a + d, t) for _, a, d, t in spoken]
             if own_sound and s["lines"]:        # the model spoke these: share the shot out by length of line
                 total = sum(director.words(x["text"]) or 1 for x in s["lines"])
                 t = 0.3
@@ -98,7 +102,7 @@ def build(p, ctx, part=0):
                     mine.append((t, t + d - 0.05, x["text"]))
                     t += d
             mine.sort()
-            first, last = s is scene["shots"][0], s is scene["shots"][-1]
+            first, last = (i == 0, i == len(todo) - 1) if deck else (s is scene["shots"][0], s is scene["shots"][-1])
             files.append(media.shot_part(clip, tmp / f"p{i:04d}.mov", w, h, secs, [(f, a) for f, a, _, _ in spoken], own_sound,
                                          0.35 if first else 0, 0.35 if last else 0, mine if o["subtitles"] else (), ctx.cancelled))
             cues += [(at + a, at + b, t) for a, b, t in mine]

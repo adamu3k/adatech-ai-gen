@@ -55,11 +55,26 @@ _job = None
 def engines_dir():
     p = settings()["engines_dir"]
     d = Path(p) if p else data_dir() / "engines"
+    if lost():
+        return d                # nothing is found there, so nothing looks installed until the disk is back
     try:
         d.mkdir(parents=True, exist_ok=True)
     except OSError:
         raise StudioError(f"The engines folder can't be used: {d}. Choose another one in Setup.") from None
     return d
+
+
+def lost():
+    """The disk with the engines isn't plugged in: 'D:', or nothing when all is well."""
+    p = settings()["engines_dir"]
+    root = Path(p).anchor if p else ""
+    return root.rstrip("\\") if root and not os.path.exists(root) else ""
+
+
+def ollama_models_dir():
+    """Where the Ollama that answers keeps its models."""
+    ours_ = _running.get("ollama")
+    return engines_dir() / "Ollama-models" if ours_ and ours_.poll() is None else Path(os.environ.get("OLLAMA_MODELS") or Path.home() / ".ollama" / "models")
 
 
 def logs():
@@ -488,13 +503,42 @@ def components():
         r["pick"] = r["pick"] and r["possible"]
     if amd:
         rows[0]["download_gb"] += 0.4
-    d = engines_dir()
-    return {"components": rows, "folder": str(d), "free_gb": round(_free_gb(d), 1), "hardware": hw, "licenses": LICENSES,
-            "drives": _drives()}
+    d, away = engines_dir(), lost()
+    return {"components": rows, "folder": str(d), "free_gb": 0 if away else round(_free_gb(d), 1), "hardware": hw, "licenses": LICENSES,
+            "drives": _drives(), "lost": away}
 
 
 def vram_big(hw):
     return hw["director_model"].endswith("9b")
+
+
+def _usb(letter):
+    """Is this a plug-in disk? Those work, but load the models slowly and can be pulled out."""
+    k = ctypes.windll.kernel32
+    k.CreateFileW.restype = ctypes.c_void_p
+    h = k.CreateFileW(f"\\\\.\\{letter}:", 0, 3, None, 3, 0, None)
+    if h in (None, ctypes.c_void_p(-1).value):
+        return False
+    try:
+        ask, out, n = (ctypes.c_byte * 12)(), (ctypes.c_byte * 1024)(), ctypes.c_ulong()
+        ok = k.DeviceIoControl(ctypes.c_void_p(h), 0x2D1400, ask, 12, out, 1024, ctypes.byref(n), None)     # ask the disk how it is connected
+        return bool(ok) and int.from_bytes(bytes(out)[28:32], "little") == 7
+    finally:
+        k.CloseHandle(ctypes.c_void_p(h))
+
+
+def choose_disk(need):
+    """Before the first big download: when the usual disk is too small, take one with room. Built-in disks come before plug-in ones."""
+    if lost():
+        raise StudioError(f"Your models are on disk {lost()}, which isn't connected. Plug it in, or choose another disk in Setup.")
+    d = engines_dir()
+    if _free_gb(d) >= need + 5 or any((d / n).exists() for n in ("FreeVideo", "ComfyUI", "Ollama", "Vulkan")):
+        return ""
+    best = min((x for x in _drives() if x["free_gb"] >= need + 5), key=lambda x: (x["usb"], -x["free_gb"]), default=None)
+    if not best:
+        return ""
+    move_to_drive(best["drive"])
+    return best["drive"]
 
 
 def _drives():
@@ -505,7 +549,7 @@ def _drives():
         root = f"{letter}:\\"
         if os.path.exists(root) and ctypes.windll.kernel32.GetDriveTypeW(root) == 3:
             try:
-                out.append({"drive": letter + ":", "free_gb": round(_free_gb(root))})
+                out.append({"drive": letter + ":", "free_gb": round(_free_gb(root)), "usb": _usb(letter)})
             except OSError:
                 pass
     return out
@@ -516,7 +560,7 @@ def move_to_drive(letter):
     letter = str(letter)[:1].upper()
     if letter + ":" not in [d["drive"] for d in _drives()]:
         raise StudioError("That disk can't be found.")
-    if any((engines_dir() / n).exists() for n in ("FreeVideo", "ComfyUI", "Ollama", "Vulkan")):
+    if not lost() and any((engines_dir() / n).exists() for n in ("FreeVideo", "ComfyUI", "Ollama", "Vulkan")):
         raise StudioError("Engines are already installed. To move them, uninstall them in Setup first.")
     home = data_dir().drive.upper() == letter + ":"
     save_settings({"engines_dir": "" if home else f"{letter}:\\Adatech AI Gen Engines"})
@@ -527,13 +571,8 @@ def auto_parts(license_ok):
     """Everything this computer can use. When its usual disk is too small, the engines go to the roomiest other disk."""
     v = components()
     rows = [c for c in v["components"] if c["pick"] and not c["ready"] and (license_ok or not c.get("license"))]
-    need = sum(c["disk_gb"] for c in rows)
-    roomy = max(v["drives"], key=lambda d: d["free_gb"], default=None)
-    if rows and need > v["free_gb"] and roomy and roomy["free_gb"] > max(need, v["free_gb"]):
-        try:
-            move_to_drive(roomy["drive"])
-        except StudioError:
-            pass
+    if rows:
+        choose_disk(sum(c["disk_gb"] for c in rows))
     return [c["id"] for c in rows]
 
 
@@ -634,7 +673,8 @@ def _comfy_linux(ctx):
     shutil.rmtree(d / "uv" / "cache", ignore_errors=True)
 
 
-def install_ollama(ctx):
+def install_ollama(ctx, tag="", check=None):
+    """The program, then one writing model: the given one, or what suits this computer when there is none yet."""
     d = engines_dir()
     if llm.ollama_models() is None and not ollama_exe():
         _need(6, "The AI director")
@@ -649,8 +689,11 @@ def install_ollama(ctx):
                 extra.extractall(d / "Ollama")
             z.unlink()
     start_ollama(ctx)
-    if not llm.ollama_models():
-        llm.pull(hardware.report()["director_model"], ctx)
+    have = llm.ollama_models()
+    if tag and tag not in (have or []) or not have:
+        if check:
+            check()
+        llm.pull(tag or hardware.report()["director_model"], ctx)
     save_settings({"director_ready": True})
 
 

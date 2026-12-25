@@ -2,7 +2,7 @@
 import json
 import re
 
-from . import llm, store, voice
+from . import llm, slides, store, voice
 from .config import StudioError
 
 STYLES = {
@@ -15,6 +15,7 @@ STYLES = {
     "documentary": ("Documentary", "Photorealistic documentary photograph, available light, handheld 24mm lens, honest natural colours, real people and places"),
     "custom": ("My own style", ""),
 }
+STYLES = {**STYLES, **slides.STYLES}
 FRAMINGS = ["wide shot", "medium-wide shot", "medium two-shot", "medium shot", "over-the-shoulder shot", "close-up", "insert detail shot"]
 CAMERAS = ["static", "slow push in", "slow pull out", "slow pan left", "slow pan right", "gentle handheld", "tracking"]
 MOVE = {"slow push in": "push_in", "slow pull out": "pull_out", "slow pan left": "pan_left", "slow pan right": "pan_right",
@@ -64,6 +65,8 @@ def style_text(o):
 
 
 def plan_size(o):
+    if o.get("kind") == "slides":
+        return slides.size(o)
     shots = max(3, round(o["minutes"] * 60 / 6))
     scenes = min(40, max(1, round(shots / 7)))
     return scenes, max(3, min(16, round(shots / scenes)))
@@ -199,6 +202,8 @@ def new_shot(values=None):
 
 
 def write_bible(p, on_text, cancelled):
+    if slides.is_deck(p):
+        return slides.write_plan(p, on_text, cancelled)
     n, _ = plan_size(p["options"])
     user = (_brief(p) + f"\n\nPlan the whole film in exactly {n} scene{'s' if n > 1 else ''} in story order"
             f" (about {p['options']['minutes']:g} minutes). Give the title, logline, characters, locations and scenes. No shots yet.")
@@ -216,6 +221,8 @@ def _context(p, scene):
 
 
 def write_shots(p, scene, on_text, cancelled, note=""):
+    if slides.is_deck(p):
+        return slides.write_slides(p, scene, on_text, cancelled, note)
     _, k = plan_size(p["options"])
     user = _brief(p) + "\n\n" + _context(p, scene)
     if note:
@@ -237,6 +244,8 @@ def script_scene(p, scene):
 
 def handoff(p):
     """One prompt for any chatbot (Gemini, ChatGPT, Claude): paste it there, bring the answer back."""
+    if slides.is_deck(p):
+        return slides.handoff(p)
     n, k = plan_size(p["options"])
     return (f"{RULES}\n{SHOT_RULES}\n\n{_brief(p)}\n\nPlan the whole film in {n} scenes of about {k} shots each "
             f"(about {p['options']['minutes']:g} minutes).\nAnswer with one JSON object only, in a code block, matching this JSON Schema:\n{json.dumps(FULL)}")
@@ -244,6 +253,8 @@ def handoff(p):
 
 def apply_full(p, text):
     v = llm.parse_json(text)
+    if slides.is_deck(p):
+        return apply_bible(p, slides.apply_full(p, v))
     b = make_bible(v, p)
     q = {**p, **b}
     for scene, raw in zip(b["scenes"], v["scenes"]):
@@ -288,6 +299,8 @@ def image_refs(p, scene, shot):
 def image_prompt(p, scene, shot, refs=None):
     if shot["image_prompt"].strip():
         return shot["image_prompt"].strip()
+    if shot.get("slide"):
+        return slides.picture_prompt(p, shot, style_text(p["options"]))
     refs = image_refs(p, scene, shot) if refs is None else refs
     loc = store.find(p["locations"], scene["location"], "location")
     people = [c for c in p["characters"] if c["id"] in shot["characters"]]
@@ -335,6 +348,8 @@ def video_prompt(p, scene, shot, refs=(), voice_ids=()):
     """MiniMax H3's own prompt format. refs / voice_ids: characters whose sheets / voice clips go along."""
     if shot["video_prompt"].strip():
         return shot["video_prompt"].strip()
+    if shot.get("slide"):
+        shot = {**shot, "action": shot["action"] or "Gentle, natural movement of the main subject; everything else stays calm."}
     o = p["options"]
     people = [c for c in p["characters"] if c["id"] in shot["characters"]]
     sound = shot["sound"] or f"Quiet natural room tone, {scene['time']}."
@@ -368,6 +383,8 @@ def ltx_prompt(p, scene, shot):
     """LTX-2.5 wants one flowing paragraph in the present tense, with spoken words in quotation marks."""
     if shot["video_prompt"].strip():
         return shot["video_prompt"].strip()
+    if shot.get("slide"):
+        shot = {**shot, "action": shot["action"] or "Gentle, natural movement of the main subject; everything else stays calm."}
     o, people = p["options"], [c for c in p["characters"] if c["id"] in shot["characters"]]
     chars = {c["id"]: c for c in people}
     cam = {"static": "The camera stays still.", "gentle handheld": "The camera is handheld and moves very slightly.",
@@ -393,6 +410,8 @@ def ltx_prompt(p, scene, shot):
 
 def screenplay(p):
     """The script as people read it."""
+    if slides.is_deck(p):
+        return slides.outline(p)
     name = {c["id"]: c["name"] for c in p["characters"]}
     loc = {x["id"]: x["name"] for x in p["locations"]}
     out = [f"{p['title'].upper()}\n\n{p['logline']}\n\nCAST"] + [f"{c['name']}: {dot(c['role'])} {dot(c['look'])}" for c in p["characters"]]

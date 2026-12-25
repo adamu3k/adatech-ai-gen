@@ -10,7 +10,7 @@ import time
 import traceback
 import uuid
 
-from . import director, film, finder, hardware, llm, media, models, services, store, voice
+from . import catalog, director, film, finder, hardware, llm, media, models, services, store, voice
 from .config import Cancelled, StudioError, Unreachable, data_dir, save_settings, settings, write_json
 from .engines import comfy, freevideo, gemini, vulkan
 
@@ -18,8 +18,8 @@ ACTIVE = ("queued", "running")
 KINDS = {"bible": "Planning the story", "scene": "Writing scene", "cast": "Drawing cast", "image": "Drawing picture",
          "video": "Making clip", "film": "Making the film", "pack": "Downloading models", "ollama": "Installing the AI director",
          "freevideo": "Installing the video engine", "kokoro": "Installing Kokoro voices", "comfy": "Installing ComfyUI",
-         "ltx": "Installing fast clips (LTX-2.5)", "fasth3": "Installing the light video engine", "ideas": "Thinking of stories", "story": "Writing your story", "vulkan": "Installing the Vulkan engine", "test": "Testing the card"}
-SETUP = ("kokoro", "ollama", "freevideo", "comfy", "ltx", "fasth3", "vulkan", "pack")
+         "ltx": "Installing fast clips (LTX-2.5)", "fasth3": "Installing the light video engine", "ideas": "Thinking of stories", "story": "Writing your story", "vulkan": "Installing the Vulkan engine", "test": "Testing the card", "model": "Installing a model"}
+SETUP = ("kokoro", "ollama", "freevideo", "comfy", "ltx", "fasth3", "vulkan", "pack", "model")
 LANES = ("gpu", "cloud", "cpu", "setup")
 # rough seconds of work per second of video on an RTX 3060, until this computer has its own numbers
 GUESS = {"freevideo": {"draft": 45, "balanced": 65, "quality": 110}, "fasth3": {"draft": 35, "balanced": 60, "quality": 110},
@@ -53,8 +53,20 @@ class Ctx:
         self.queue.save()
 
 
+class Part:
+    """One of several pictures in the same job."""
+    def __init__(self, ctx, i, n):
+        self.ctx, self.i, self.n, self.cancelled = ctx, i, n, ctx.cancelled
+
+    def progress(self, fraction, text="", left=None):
+        self.ctx.progress(None if fraction is None else (self.i + fraction) / self.n, f"Version {self.i + 1} of {self.n}. {text}")
+
+    def __getattr__(self, name):
+        return getattr(self.ctx, name)
+
+
 def image_engine(o=None):
-    if o and o.get("drawn_by") == "hand":
+    if o and o.get("drawn_by") in ("hand", "none"):
         return "manual"
     want = settings()["image_engine"]
     if want != "auto":
@@ -272,11 +284,12 @@ class Queue:
         follow, drawn = store.followers(p), f"image-{image_engine(o)}"
         (bible, a), (scene, b), (pic, c), (cut, d) = (self.takes(k) for k in ("bible", "scene", drawn, "shot-film"))
         rate, e = self.rate(o)
-        people = p["characters"] or [{"image": ""}] * 3
-        need = [s for s in shots if s["id"] not in follow]
-        part = 0.6 if o.get("pictures") == "few" else 1
+        deck, wordy = o.get("kind") == "slides", o.get("drawn_by") == "none"
+        people = p["characters"] or ([] if deck else [{"image": ""}] * 3)
+        need = [] if wordy else [s for s in shots if s["id"] not in follow]
+        part = 0 if wordy else 0.6 if o.get("pictures") == "few" else 1
         moving = [s for s in shots if s["animate"]]
-        clips = sum(s["seconds"] for s in moving) + coming * 6
+        clips = sum(s["seconds"] for s in moving) + (coming * 6 if not deck or o.get("moving") else 0)
         rows = {"script": (bible + scenes * scene, bible * bool(p["scenes"]) + written * scene),
                 "pictures": ((len(people) + len(need) + coming * part) * pic, (sum(bool(x["image"]) for x in people) + sum(bool(s["image"]) for s in need)) * pic),
                 "clips": (clips * rate, sum(s["seconds"] for s in moving if s["clip"]) * rate),
@@ -484,10 +497,10 @@ class Queue:
         services.ensure(engine, ctx)
         o = p["options"]
         # small cards draw no bigger than the clip needs
-        w, h = vulkan.size(o["aspect"], "quality" if o["quality"] == "quality" else "balanced") if engine == "vulkan" else store.FORMATS[o["aspect"]]["quality"]
+        w, h = vulkan.picture_size(o["aspect"], o["quality"]) if engine == "vulkan" else store.FORMATS[o["aspect"]]["quality"]
         tmp = store.ensure_dirs(p["id"]) / "images" / f"{stem}.new"
         try:
-            {"freevideo": freevideo, "comfy": comfy, "gemini": gemini, "vulkan": vulkan}[engine].image(ctx, prompt, refs, w, h, seed, tmp)
+            {"freevideo": freevideo, "comfy": comfy, "gemini": gemini, "vulkan": vulkan}[engine].image(ctx, prompt, refs, w, h, seed, tmp, **({"faces": o.get("kind") != "slides"} if engine == "vulkan" else {}))
             return tmp.read_bytes()
         finally:
             tmp.unlink(missing_ok=True)
@@ -504,9 +517,15 @@ class Queue:
         scene, s = store.find_shot(p, j["target"])
         engine = image_engine()
         refs = [] if engine == "comfy" and settings()["comfy_image_model"] == "zimage" else director.image_refs(p, scene, s)
-        seed = random.randrange(2**31)
-        data = self._draw(ctx, director.image_prompt(p, scene, s, refs), [store.media(p["id"], f) for f, _ in refs], p, seed, s["id"])
-        self.set_picture(j["pid"], j["target"], data, seed)
+        prompt, files, n = director.image_prompt(p, scene, s, refs), [store.media(p["id"], f) for f, _ in refs], j["data"].get("more", 0)
+        for i in range(max(1, n)):
+            part = Part(ctx, i, n) if n else ctx
+            seed = random.randrange(2**31)
+            data = self._draw(part, prompt, files, p, seed, s["id"])
+            if n:                       # more to choose from: the picture in use stays until the user takes another
+                media.add_picture(data, store.ensure_dirs(p["id"]) / "images" / s["id"])
+            else:
+                self.set_picture(j["pid"], j["target"], data, seed)
 
     def set_picture(self, pid, target, data, seed=0):
         """Used by every engine and by pictures the user brings in."""
@@ -530,6 +549,27 @@ class Queue:
                     loc["image"] = rel
             p.get("failed", {}).pop(target, None)
         return rel
+
+    def versions(self, pid, target):
+        """Every picture ever made for this shot or character, newest first."""
+        root = store.folder(pid)
+        rows = [f for d in ("images", "cast") for f in (root / d).glob(f"{target}-*") if f.suffix in (".png", ".jpg", ".webp")]
+        return [f.relative_to(root).as_posix() for f in sorted(rows, key=lambda f: -f.stat().st_mtime)]
+
+    def use_version(self, pid, target, rel):
+        if rel not in self.versions(pid, target):
+            raise StudioError("That picture isn't here any more.")
+        with store.edit(pid) as p:
+            c = next((c for c in p["characters"] if c["id"] == target), None)
+            if c:
+                c["image"] = rel
+                return
+            scene, s = store.find_shot(p, target)
+            loc, old = store.find(p["locations"], scene["location"], "location"), s["image"]
+            if old != rel:
+                s.update(image=rel, clip="", clip_kind="", clip_seconds=0)
+                if old and loc["image"] == old:
+                    loc["image"] = rel
 
     def do_video(self, j, ctx):
         p = store.load(j["pid"])
@@ -564,7 +604,7 @@ class Queue:
             tmp = out.with_suffix(".new.mp4")
             try:
                 {"freevideo": freevideo, "vulkan": vulkan}.get(engine, comfy).video(
-                    ctx, prompt, first, w, h, s["seconds"], seed, tmp,
+                    ctx, prompt, first, w, h, min(5.0, s["seconds"]) if s.get("slide") else s["seconds"], seed, tmp,
                     refs=[store.media(p["id"], c["image"]) for c in refs], voices=[store.media(p["id"], c["voice_file"]) for c in voices],
                     **({"model": engine} if engine in COMFY else {}))
                 info = media.probe(tmp)
@@ -611,8 +651,11 @@ class Queue:
         with store.edit(j["pid"]) as p:
             p["films"].insert(0, r)
             p["stage"], p["autopilot"] = "done", False
-            p["notice"] = (f"{r['stills']} of {r['shots']} shots are moving stills, not AI video." if r["stills"] else "") + \
+            p["notice"] = "" if p["options"].get("kind") == "slides" else (f"{r['stills']} of {r['shots']} shots are moving stills, not AI video." if r["stills"] else "") + \
                           (f" {r['skipped']} shots without a picture were left out." if r["skipped"] else "")
+
+    def do_model(self, j, ctx):
+        catalog.install(j["target"], ctx)
 
     def do_pack(self, j, ctx):
         models.get_pack(j["target"], ctx.progress, ctx.cancelled)
@@ -668,13 +711,14 @@ class Queue:
         pic, script = self.takes(f"image-{image_engine(p['options'])}")[0], self.takes("scene")[0]
         rate = self.rate(p["options"])[0] if what == "clips" else 0
         follow = store.followers(p)
+        deck = p["options"].get("kind") == "slides"
         if what == "bible":
-            self.add("bible", pid, expect=self.takes("bible")[0])
+            self.add("bible", pid, title="Planning the presentation" if deck else "", expect=self.takes("bible")[0])
             return 1
         if what == "scenes":
             for i, sc in enumerate(p["scenes"], 1):
                 if sc["id"] in targets if targets else not sc["shots"]:
-                    self.add("scene", pid, sc["id"], f"Writing scene {i}", expect=script, note=note)
+                    self.add("scene", pid, sc["id"], f"Writing {'part' if deck else 'scene'} {i}", expect=script, note=note)
                     n += 1
         if what in ("cast", "images"):
             for c in p["characters"]:
@@ -686,13 +730,17 @@ class Queue:
                 if s["id"] in targets if targets else not s["image"] and s["id"] not in follow:
                     self.add("image", pid, s["id"], f"Picture {store.label(p, s['id'])}", expect=pic)
                     n += 1
+        if what == "more" and targets:
+            _, s = store.find_shot(p, targets[0])
+            self.add("image", pid, s["id"], f"More versions of {store.label(p, s['id'])}", expect=pic * 3, more=3)
+            n = 1
         if what == "clips":
             for _, s in store.shots(p):
                 if s["image"] and (s["id"] in targets if targets else s["animate"] and not s["clip"]):
                     self.add("video", pid, s["id"], f"Clip {store.label(p, s['id'])}", expect=s["seconds"] * rate)
                     n += 1
         if what == "film":
-            self.add("film", pid, str(targets or 0), "Making the film" + (f", part {targets}" if targets else ""), part=int(targets or 0),
+            self.add("film", pid, str(targets or 0), ("Making the presentation" if deck else "Making the film") + (f", part {targets}" if targets else ""), part=int(targets or 0),
                      expect=self.takes("shot-film")[0] * sum(1 for _ in store.shots(p)))
             n = 1
         return n
@@ -770,7 +818,9 @@ class Queue:
                 go = ("scenes",)
             elif p["options"]["approve_script"] and not p["script_ok"]:
                 stage = "review_script"
-            elif (by != "manual" or p["options"]["drawn_by"] != "hand") and any(not c["image"] for c in p["characters"]) or any(not s["image"] and s["id"] not in follow for s in shots):
+            elif services.lost() and by == "manual" and p["options"]["drawn_by"] == "auto" and settings()["image_engine"] == "auto":
+                stage, notice = "stuck", f"Your models are on disk {services.lost()}, which isn't connected. Plug it in, then press Carry on."
+            elif p["options"]["drawn_by"] != "none" and ((by != "manual" or p["options"]["drawn_by"] != "hand") and any(not c["image"] for c in p["characters"]) or any(not s["image"] and s["id"] not in follow for s in shots)):
                 stage = "images"
                 if [s for s in shots if not s["image"] and s["id"] in failed]:
                     stage, notice = "stuck", "Some pictures couldn't be made. Change their prompts or add your own, then press Autopilot again."
@@ -780,7 +830,7 @@ class Queue:
                     stage, notice = "gemini", "Waiting for your pictures. Open the Gemini tab, make them there and bring them back; the film then carries on by itself."
                 else:
                     go = ("images",)
-            elif p["options"]["approve_images"] and not p["images_ok"]:
+            elif p["options"]["approve_images"] and not p["images_ok"] and p["options"]["drawn_by"] != "none":
                 stage = "review_images"
             else:
                 left = [s["id"] for s in shots if s["animate"] and not s["clip"] and s["id"] not in failed and s["image"]]

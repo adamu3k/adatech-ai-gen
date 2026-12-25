@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .. import hardware, media
-from ..config import NO_WINDOW, PLATFORM, Cancelled, StudioError, run
+from ..config import NO_WINDOW, PLATFORM, Cancelled, StudioError, run, settings
 
 SIZE = {"draft": ((640, 384), (512, 512)), "balanced": ((832, 480), (640, 640)), "quality": ((1280, 704), (960, 960))}
 FPS, MOST = 16, 121          # it is made for clips of at most 121 frames
@@ -18,6 +18,14 @@ FPS, MOST = 16, 121          # it is made for clips of at most 121 frames
 def size(aspect, quality):
     wide, square = SIZE[quality]
     return square if aspect == "1:1" else wide[::-1] if aspect == "9:16" else wide
+
+
+def picture_size(aspect, quality):
+    """Pictures may be larger than the clips made from them: a third more in each direction costs little time and faces come out cleaner."""
+    g = hardware.report()["gpu"]
+    if quality != "balanced" or g and g["vram_mb"] < 5700:      # with faces to follow, a 4 GB card would need twice as long
+        return size(aspect, "quality" if quality == "quality" else "balanced")
+    return (768, 768) if aspect == "1:1" else (576, 1024) if aspect == "9:16" else (1024, 576)
 
 
 def frames(seconds):
@@ -36,6 +44,26 @@ def exe():
 
 def model(name):
     return root() / "models" / name
+
+
+FILES = {"klein": "flux-2-klein-4b-Q4_0.gguf", "klein8": "flux-2-klein-4b-Q8_0.gguf", "zimage": "z_image_turbo-Q4_K.gguf"}
+
+
+def has(name):
+    return model(FILES[name]).is_file() and (name != "zimage" or model("ae.safetensors").is_file())
+
+
+def picture_model(faces=True):
+    """Which picture model works: the chosen one, else the finest that is here. Presentations have no faces to keep, so they get the most lifelike one."""
+    want = settings()["vulkan_image_model"]
+    if want in FILES and has(want):
+        return want
+    g = hardware.report()["gpu"]
+    if not g or g["vram_mb"] < 5700:        # measured on 4 GB: Klein Q8 runs out of memory, Z-Image takes 6 minutes a picture
+        return "klein"
+    if not faces and has("zimage"):
+        return "zimage"
+    return "klein8" if has("klein8") else "klein"
 
 
 def device(text, name):
@@ -111,15 +139,24 @@ def _run(args, out, ctx, steps, tile=(256, 256)):
         raise StudioError("The Vulkan engine stopped. " + services.tail(log, 2)[-400:])
 
 
-def image(ctx, prompt, refs, w, h, seed, out):
-    tmp = Path(out).with_suffix(".vk.png")
-    args = ["--diffusion-model", model("flux-2-klein-4b-Q4_0.gguf"), "--llm", model("Qwen3-4B-Q4_K_M.gguf"), "--vae", model("flux2-vae.safetensors"),
-            "-p", prompt, "-W", w, "-H", h, "-s", seed, "--steps", 4, "--sampling-method", "euler", *(x for r in refs[:3] for x in ("-r", r))]
+def image(ctx, prompt, refs, w, h, seed, out, faces=True):
+    tmp, name = Path(out).with_suffix(".vk.png"), picture_model(faces)
+    z = name == "zimage"
+    steps = 8 if z else 4
+    args = ["--diffusion-model", model(FILES[name]), "--llm", model("Qwen3-4B-Q4_K_M.gguf"), "--vae", model("ae.safetensors" if z else "flux2-vae.safetensors"),
+            "-p", prompt, "-W", w, "-H", h, "-s", seed, "--steps", steps, "--sampling-method", "euler", *(() if z else (x for r in refs[:3] for x in ("-r", r)))]
     try:
         try:                                # each tile gets colours of its own, so small tiles leave patches on faces
-            _run(args, tmp, ctx, 4, (min(w, 512), min(h, 512)))
+            _run(args, tmp, ctx, steps, (min(w, 512), min(h, 512)))
         except NoRoom:
-            _run(args, tmp, ctx, 4)
+            try:
+                _run(args, tmp, ctx, steps)
+            except NoRoom:                  # last try: a smaller picture
+                small = picture_size("1:1" if w == h else "16:9" if w > h else "9:16", "draft")
+                if small[0] >= w:
+                    raise
+                args[args.index("-W") + 1], args[args.index("-H") + 1] = small
+                _run(args, tmp, ctx, steps)
         tmp.replace(out)
     finally:
         tmp.unlink(missing_ok=True)

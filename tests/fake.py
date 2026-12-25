@@ -40,6 +40,14 @@ SHOTS = {"shots": [
     {"framing": "wide shot", "camera": "static", "characters": ["Emeka", "Linda"], "picture": "He stands by the door, she sits.", "action": "He lowers his head.", "lines": [{"speaker": "EMEKA", "text": "They let me go today.", "emotion": "quiet"}], "narration": "", "sound": "A fan hums."},
     {"framing": "close-up", "camera": "slow push in", "characters": ["Linda"], "picture": "Her face, angry.", "action": "She looks up.", "lines": [{"speaker": "Linda", "text": "So what are we going to eat now, Emeka? Your pride? Your big dreams? I married a man with a future, not a man who sits on my sofa counting excuses every single day.", "emotion": "angry"}], "narration": "", "sound": ""}]}
 
+PLAN = {"title": "Save on a small income", "subtitle": "Three habits", "sections": [{"title": "Start", "summary": "Why and how."}]}
+SLIDES = {"slides": [
+    {"layout": "points", "heading": "Hello", "points": [], "say": "Welcome. Today you learn to save.", "picture": "A market", "number": "", "bars": []},
+    {"layout": "points", "heading": "Save first", "points": ["Start small.", "- Keep going"], "say": "Start small today. Then keep going every week.", "picture": "A jar of coins", "number": "", "bars": []},
+    {"layout": "chart", "heading": "Where it goes", "points": [], "say": "Food takes the most.", "picture": "Food", "number": "", "bars": [{"label": "Food", "value": 45}, {"label": "Rent", "value": "30"}, {"label": "Bad", "value": "x"}]},
+    {"layout": "number", "heading": "No number given", "points": ["One"], "say": "One thing.", "picture": "One", "number": "", "bars": []},
+    {"layout": "points", "heading": "Start today", "points": ["Do it now"], "say": "Do it now. Thank you.", "picture": "Sunrise", "number": "", "bars": []}]}
+
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -130,7 +138,7 @@ class H(BaseHTTPRequestHandler):
                 FAIL["bad_json"] -= 1
                 text = "Sure! {\"title\": "
             else:
-                text = json.dumps({"title": "The Red Book", "story": "Farouk opens the red book and finds his own name in it. " * 9} if "story" in v["format"]["properties"] else SHOTS if "shots" in v["format"]["properties"] else BIBLE if "scenes" in v["format"]["properties"] else {"ideas": [
+                text = json.dumps({"title": "The Red Book", "story": "Farouk opens the red book and finds his own name in it. " * 9} if "story" in v["format"]["properties"] else PLAN if "sections" in v["format"]["properties"] else SLIDES if "slides" in v["format"]["properties"] else SHOTS if "shots" in v["format"]["properties"] else BIBLE if "scenes" in v["format"]["properties"] else {"ideas": [
                     {"title": f"Idea {i}", "story": "Amaka finds a letter that proves the shop is hers, and her uncle will do anything to hide it."} for i in range(5)]})
             return self.out(b"".join(json.dumps({"message": {"content": text[i:i + 200]}, "done": i + 200 >= len(text)}).encode() + b"\n"
                                      for i in range(0, len(text), 200)), raw=True)

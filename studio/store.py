@@ -27,10 +27,12 @@ OPTIONS = {
     "title_card": True, "export": "1080p", "approve_script": True, "approve_images": True,
     "budget": 0,            # minutes the clips may take; 0 = as long as it takes
     "pictures": "all",      # few = a shot with the same people carries on from the last frame of the one before
-    "drawn_by": "auto",     # hand = the user brings the pictures, whatever Settings says
+    "drawn_by": "auto",     # hand = the user brings the pictures, whatever Settings says; none = a presentation with words only
+    "kind": "movie",        # slides = a presentation
+    "theme": "night", "presenter": "", "moving": False,      # presentations: colours, whose name is on the cover, AI clips instead of gliding pictures
 }
 CHOICES = {"aspect": tuple(FORMATS), "quality": ("draft", "balanced", "quality"),
-           "pictures": ("all", "few"), "drawn_by": ("auto", "hand"), "sound": ("model", "kokoro", "silent"), "export": ("720p", "1080p")}
+           "pictures": ("all", "few"), "drawn_by": ("auto", "hand", "none"), "kind": ("movie", "slides"), "theme": ("night", "light", "forest", "sunset", "gold"), "sound": ("model", "kokoro", "silent"), "export": ("720p", "1080p")}
 
 
 def export_size(o):
@@ -79,8 +81,9 @@ def create(title, story, options=None):
     p = {"id": pid, "title": title, "user_title": bool(title), "story": story, "created": time.time(),
          "options": clean_options(options), "logline": "", "characters": [], "locations": [], "scenes": [],
          "stage": "new", "autopilot": False, "script_ok": False, "images_ok": False, "films": [], "notice": ""}
-    for sub in ("cast", "images", "clips", "audio", "film"):
-        (folder(pid) / sub).mkdir(parents=True, exist_ok=True)
+    if p["options"]["kind"] == "slides":
+        p["options"].update(sound="silent", narration=True, title_card=False, same_voices=False, pictures="all", subtitles=bool((options or {}).get("subtitles")))
+    ensure_dirs(pid)
     save(p)
     return p
 
@@ -138,7 +141,7 @@ def listing():
                          "updated": p.get("updated", 0), "stage": p["stage"], "scenes": len(p["scenes"]),
                          "shots": len(all_shots), "images": sum(bool(s.get("image")) for _, s in all_shots),
                          "clips": sum(bool(s.get("clip")) for _, s in all_shots), "films": len(p["films"]),
-                         "thumb": thumb, "aspect": p["options"]["aspect"], "autopilot": p["autopilot"]})
+                         "thumb": thumb, "kind": p["options"].get("kind", "movie"), "aspect": p["options"]["aspect"], "autopilot": p["autopilot"]})
     return sorted(rows, key=lambda r: -r["updated"])
 
 
