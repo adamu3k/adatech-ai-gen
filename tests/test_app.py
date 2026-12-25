@@ -10,7 +10,7 @@ from unittest import mock
 DATA = tempfile.mkdtemp(prefix="aims-test-")
 os.environ["ADATECH_DATA"] = DATA
 
-from studio import config, director, finder, hardware, models, llm, media, server, services, slides, store, update, voice, workflow      # noqa: E402
+from studio import catalog, config, director, finder, hardware, models, llm, media, server, services, slides, store, update, voice, workflow      # noqa: E402
 from studio.engines import comfy, freevideo, vulkan                                  # noqa: E402
 from tests import fake                                                               # noqa: E402
 
@@ -485,6 +485,26 @@ class App(unittest.TestCase):
             size[0] = 4
             self.assertEqual((vulkan.picture_model(), vulkan.picture_model(faces=False)), ("klein", "klein"))
 
+    @mock.patch.object(services, "PLATFORM", "windows")
+    @mock.patch.object(hardware, "PLATFORM", "windows")
+    @mock.patch.object(hardware, "ram_gb", lambda: 32.0)
+    def test_disk_that_cannot_hold_big_files(self):
+        """FAT32 stops at 4 GB per file: say so before the download, not after 4 GB of it."""
+        class Big:
+            status, headers = 200, {"Content-Length": str(4300629440)}
+            __enter__, __exit__ = lambda s: s, lambda s, *a: False
+            read = lambda s, n: self.fail("nothing may be downloaded")      # noqa: E731
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(models, "fat32", lambda p: True), mock.patch("urllib.request.urlopen", lambda *a, **k: Big()):
+            with self.assertRaisesRegex(config.StudioError, "FAT32"):
+                models.fetch("https://example.com/x", services.Path(d) / "x.gguf", lambda *a: None, lambda: False)
+        with mock.patch.object(services, "fat32", lambda p: True), mock.patch.object(catalog, "fat32", lambda p: True), mock.patch.object(services, "comfy_installed", lambda: False):
+            with mock.patch.object(hardware, "gpus", lambda fresh=False: [self.card("RTX 4060", 8, 8.9)]):
+                rows = {c["id"]: c for c in services.components()["components"]}
+                self.assertEqual([k for k in ("freevideo", "comfy", "ltx", "fasth3", "vulkan") if "FAT32" in rows[k]["why"]], ["freevideo", "comfy", "ltx", "fasth3"])
+                v = {r["id"]: r for r in self.api("models")["models"]}
+                self.assertTrue("FAT32" in v["klein8"]["why"] and not v["zimage"]["why"])
+        self.assertFalse(config.fat32(config.BASE) and os.name != "nt")
+
     def test_picture_gets_smaller_when_the_card_is_full(self):
         tried = []
 
@@ -494,6 +514,10 @@ class App(unittest.TestCase):
                 raise vulkan.NoRoom("full")
             out.write_bytes(fake.PNG)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(vulkan, "_run", run), mock.patch.object(vulkan, "root", lambda: services.Path(d)), mock.patch.object(hardware, "gpus", lambda fresh=False: [self.card("RX 5700", 8, 0.0, "amd")]):
+            with self.assertRaisesRegex(config.StudioError, "Install it in Models"):
+                vulkan.image(None, "x", [], 1024, 576, 1, services.Path(d) / "a.png")
+            (services.Path(d) / "models").mkdir()
+            vulkan.model("flux-2-klein-4b-Q4_0.gguf").touch()
             vulkan.image(None, "x", [], *vulkan.picture_size("16:9", "balanced"), 1, services.Path(d) / "a.png")
             self.assertEqual(tried, [(1024, 576), (1024, 576), (832, 480)])
             self.assertEqual((vulkan.picture_size("9:16", "balanced"), vulkan.picture_size("16:9", "quality"), vulkan.picture_size("16:9", "draft")), ((576, 1024), (1280, 704), (832, 480)))
@@ -505,15 +529,17 @@ class App(unittest.TestCase):
         moved = []
         with tempfile.TemporaryDirectory() as d, mock.patch.object(services, "engines_dir", lambda: services.Path(d)), mock.patch.object(services, "move_to_drive", moved.append), \
                 mock.patch.object(services, "_free_gb", lambda p: 8), mock.patch.object(services, "lost", lambda: ""):
-            usb, inside, small = {"drive": "D:", "free_gb": 700, "usb": True}, {"drive": "E:", "free_gb": 100, "usb": False}, {"drive": "C:", "free_gb": 8, "usb": False}
+            usb, inside, small = {"drive": "D:", "free_gb": 700, "usb": True, "fat32": False}, {"drive": "E:", "free_gb": 100, "usb": False, "fat32": False}, {"drive": "C:", "free_gb": 8, "usb": False, "fat32": False}
             with mock.patch.object(services, "_drives", lambda: [small, usb, inside]):
                 self.assertEqual(services.choose_disk(20), "E:")
                 self.assertEqual(services.choose_disk(200), "D:")
+                inside["fat32"] = True
+                self.assertEqual(services.choose_disk(20), "D:", "a disk that can't hold big files comes last")
                 self.assertEqual(services.choose_disk(2), "")
                 self.assertEqual(services.choose_disk(2000), "")
                 (services.Path(d) / "Vulkan").mkdir()
                 self.assertEqual(services.choose_disk(20), "")
-            self.assertEqual(moved, ["E:", "D:"])
+            self.assertEqual(moved, ["E:", "D:", "D:"])
         if os.name == "nt":
             keep = config.settings()["engines_dir"]
             free = next(c for c in "QRSTUVWXYZ" if not os.path.exists(c + ":/"))

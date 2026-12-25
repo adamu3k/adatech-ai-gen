@@ -77,9 +77,11 @@ Two picture models are extra downloads for the Vulkan engine:
 | FLUX.2 Klein, finer (Q8) | 4 GB | The same faces, with less detail lost |
 | Z-Image Turbo | 4 GB | Lifelike single pictures, for presentations |
 
-Both need a card with 6 GB or more. On the 4 GB test card one Z-Image picture took 6 minutes and the finer Klein ran out of memory, so the app doesn't offer them there. Neither has been timed on a bigger card.
+Both need a card with 6 GB or more. On the 4 GB test card one Z-Image picture took 6 minutes, against 3 for the normal Klein. The finer Klein hasn't been tested on any card yet.
 
 If the usual disk is too small, the app takes the one with the most room. Built-in disks come before USB disks. A USB disk must stay plugged in.
+
+A disk formatted as FAT32 can't hold files over 4 GB. The Vulkan engine fits on one; the other engines and the finer Klein don't, and the app says so before it downloads anything. Use a disk formatted as NTFS or exFAT.
 
 ### Parts
 

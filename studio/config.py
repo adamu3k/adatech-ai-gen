@@ -218,6 +218,16 @@ def run(cmd, **kw):
     return subprocess.run([str(c) for c in cmd], creationflags=NO_WINDOW, **kw)
 
 
+def fat32(path):
+    """Is this folder on a FAT32 disk? Those can't hold a file of 4 GB or more, however much room is left."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    name = ctypes.create_unicode_buffer(32)
+    ok = ctypes.windll.kernel32.GetVolumeInformationW(Path(path).absolute().anchor, None, 0, None, None, None, name, 32)
+    return bool(ok) and name.value.upper() in ("FAT32", "FAT")
+
+
 def slug(text, fallback="movie"):
     s = re.sub(r"[^A-Za-z0-9]+", "-", text or "").strip("-").lower()[:50].strip("-")
     return s or fallback

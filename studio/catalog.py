@@ -3,7 +3,7 @@ import shutil
 from pathlib import Path
 
 from . import hardware, llm, models, services, voice
-from .config import StudioError, save_settings, settings
+from .config import StudioError, fat32, save_settings, settings
 from .engines import vulkan
 
 JOBS = {"write": "Write the script", "draw": "Draw the pictures", "move": "Make the clips", "speak": "Speak"}
@@ -68,6 +68,8 @@ def view():
             r.update(gb=round(GB[k] + (0 if base["ready"] else base["download_gb"]), 1), ready=vulkan.has(k), own=vulkan.has(k), why="" if base["ready"] else base["why"])
             if not r["why"] and vram < need:
                 r["why"] = f"Needs a card with {'6' if need > 5 else '4'} GB or more."
+            if not r["why"] and not r["ready"] and k == "klein8" and fat32(services.engines_dir()):
+                r["why"] = services.FAT32.format(services.engines_dir().drive)
         else:
             r.update(gb=0, ready=True, own=False)
         r["using"] = r["using"] and r["ready"]

@@ -6,7 +6,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .config import Cancelled, StudioError, settings
+from .config import Cancelled, StudioError, fat32, settings
 
 HF = "https://huggingface.co/"
 KLEIN = [
@@ -82,6 +82,8 @@ def fetch(url, target, progress=lambda f, t: None, cancelled=lambda: False, name
                 if have and r.status != 206:
                     have = 0
                 total = have + int(r.headers.get("Content-Length") or 0)
+                if total >= 2**32 - 1 and fat32(target.parent):
+                    raise StudioError(f"{name} is {total / 2**30:.1f} GB, and disk {target.absolute().drive} is formatted as FAT32, which can't hold files over 4 GB. Choose a disk formatted as NTFS or exFAT.")
                 if total and shutil.disk_usage(target.parent).free < total - have + 2**30:
                     raise StudioError(f"Not enough disk space for {name} ({total / 2**30:.1f} GB).")
                 began, start = time.time(), have

@@ -19,7 +19,7 @@ import zipfile
 from pathlib import Path
 
 from . import hardware, llm, models, voice
-from .config import BASE, NO_WINDOW, PLATFORM, Cancelled, StudioError, Unreachable, data_dir, save_settings, settings
+from .config import BASE, NO_WINDOW, PLATFORM, Cancelled, StudioError, Unreachable, data_dir, fat32, save_settings, settings
 from .engines import comfy, freevideo, vulkan
 from .models import fetch
 
@@ -487,6 +487,7 @@ def components():
          "download_gb": 13.2, "disk_gb": 14, "ready": vulkan_installed(), "pick": vk,
          "why": "" if can or vk else "Needs a graphics card with 4 GB or more."}]
     own = {"vulkan": "Vulkan", "ollama": "Ollama", "freevideo": "FreeVideo", "comfy": "ComfyUI"}
+    small_files = fat32(engines_dir())
     ours_comfy = bool(comfy_root()) and engines_dir() in comfy_root().parents
     for r in rows:
         r["own"] = r["ready"] and ours_comfy if r["id"] in ("ltx", "fasth3") else r["id"] in own and (engines_dir() / own[r["id"]]).exists()       # only what this app installed can be removed here
@@ -498,6 +499,8 @@ def components():
             r["why"] = "Needs macOS 26 or newer."
         elif not r["ready"] and not here and r["id"] != "kokoro":
             r["why"] = "Needs a Mac with an M chip." if PLATFORM == "mac" else "Needs a computer with an Intel or AMD processor (64-bit)."
+        elif not r["ready"] and not r["why"] and small_files and r["id"] in ("freevideo", "comfy", "ltx", "fasth3"):
+            r["why"] = FAT32.format(engines_dir().drive)
         r["possible"] = not r["why"]
         r.setdefault("pick", True)
         r["pick"] = r["pick"] and r["possible"]
@@ -534,11 +537,14 @@ def choose_disk(need):
     d = engines_dir()
     if _free_gb(d) >= need + 5 or any((d / n).exists() for n in ("FreeVideo", "ComfyUI", "Ollama", "Vulkan")):
         return ""
-    best = min((x for x in _drives() if x["free_gb"] >= need + 5), key=lambda x: (x["usb"], -x["free_gb"]), default=None)
+    best = min((x for x in _drives() if x["free_gb"] >= need + 5), key=lambda x: (x["fat32"], x["usb"], -x["free_gb"]), default=None)
     if not best:
         return ""
     move_to_drive(best["drive"])
     return best["drive"]
+
+
+FAT32 = "Disk {} is formatted as FAT32, which can't hold files over 4 GB, and this one needs them. Choose a disk formatted as NTFS or exFAT in Setup."
 
 
 def _drives():
@@ -549,7 +555,7 @@ def _drives():
         root = f"{letter}:\\"
         if os.path.exists(root) and ctypes.windll.kernel32.GetDriveTypeW(root) == 3:
             try:
-                out.append({"drive": letter + ":", "free_gb": round(_free_gb(root)), "usb": _usb(letter)})
+                out.append({"drive": letter + ":", "free_gb": round(_free_gb(root)), "usb": _usb(letter), "fat32": fat32(root)})
             except OSError:
                 pass
     return out
@@ -693,6 +699,8 @@ def install_ollama(ctx, tag="", check=None):
     if tag and tag not in (have or []) or not have:
         if check:
             check()
+        if fat32(ollama_models_dir()) and (tag or hardware.report()["director_model"]) not in ("qwen3.5:2b", "qwen3.5:4b"):
+            raise StudioError(FAT32.format(ollama_models_dir().drive) + " Or choose a smaller writer in Models.")
         llm.pull(tag or hardware.report()["director_model"], ctx)
     save_settings({"director_ready": True})
 

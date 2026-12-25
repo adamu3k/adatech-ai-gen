@@ -59,7 +59,7 @@ def picture_model(faces=True):
     if want in FILES and has(want):
         return want
     g = hardware.report()["gpu"]
-    if not g or g["vram_mb"] < 5700:        # measured on 4 GB: Klein Q8 runs out of memory, Z-Image takes 6 minutes a picture
+    if not g or g["vram_mb"] < 5700:        # Z-Image took 6 minutes a picture on a 4 GB card; Klein Q8 is bigger than such a card
         return "klein"
     if not faces and has("zimage"):
         return "zimage"
@@ -142,6 +142,8 @@ def _run(args, out, ctx, steps, tile=(256, 256)):
 def image(ctx, prompt, refs, w, h, seed, out, faces=True):
     tmp, name = Path(out).with_suffix(".vk.png"), picture_model(faces)
     z = name == "zimage"
+    if not model(FILES[name]).is_file():
+        raise StudioError("The picture model isn't on this computer. Install it in Models.")
     steps = 8 if z else 4
     args = ["--diffusion-model", model(FILES[name]), "--llm", model("Qwen3-4B-Q4_K_M.gguf"), "--vae", model("ae.safetensors" if z else "flux2-vae.safetensors"),
             "-p", prompt, "-W", w, "-H", h, "-s", seed, "--steps", steps, "--sampling-method", "euler", *(() if z else (x for r in refs[:3] for x in ("-r", r)))]
